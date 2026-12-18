@@ -7,24 +7,15 @@ final class FolderSidebar: NSView, NSOutlineViewDataSource, NSOutlineViewDelegat
     final class Node {
         let url: URL
         let isFolder: Bool
+        let isCloudOnly: Bool
+        /// Nil until the folder has been read, which happens off the main thread.
         var children: [Node]?
+        var loading = false
 
-        init(url: URL, isFolder: Bool) {
+        init(url: URL, isFolder: Bool, isCloudOnly: Bool = false) {
             self.url = url
             self.isFolder = isFolder
-        }
-
-        /// Reads this folder's entries the first time they are needed.
-        func load() -> [Node] {
-            if let children { return children }
-            let keys: [URLResourceKey] = [.isDirectoryKey, .isPackageKey]
-            let urls = (try? FileManager.default.contentsOfDirectory(at: url, includingPropertiesForKeys: keys, options: [.skipsHiddenFiles])) ?? []
-            let nodes = urls.prefix(20_000).map { u -> Node in
-                let v = try? u.resourceValues(forKeys: Set(keys))
-                return Node(url: u, isFolder: (v?.isDirectory ?? false) && !(v?.isPackage ?? false))
-            }.sorted { $0.isFolder != $1.isFolder ? $0.isFolder : $0.url.lastPathComponent.localizedStandardCompare($1.url.lastPathComponent) == .orderedAscending }
-            children = nodes
-            return nodes
+            self.isCloudOnly = isCloudOnly
         }
     }
 
@@ -58,9 +49,31 @@ final class FolderSidebar: NSView, NSOutlineViewDataSource, NSOutlineViewDelegat
         line.autoresizingMask = [.height, .minXMargin]
         line.frame = NSRect(x: bounds.width - 1, y: 0, width: 1, height: bounds.height)
         addSubview(line)
-        _ = root.load()
-        outline.reloadData()
+        load(root)
     }
+
+    /// Reads a folder in the background and shows its entries when they arrive, so a huge
+    /// or slow folder (a network share, an external disk) never freezes the window.
+    private func load(_ node: Node) {
+        guard node.children == nil, !node.loading else { return }
+        node.loading = true
+        let url = node.url
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let entries = DirectoryScanner.scan(url, limit: 200_000).entries
+            let nodes = entries.map { Node(url: url.appendingPathComponent($0.name), isFolder: $0.isFolder, isCloudOnly: $0.isCloudOnly) }
+            DispatchQueue.main.async {
+                guard let self else { return }
+                node.loading = false
+                node.children = nodes
+                self.quiet = true
+                self.outline.reloadItem(node === self.root ? nil : node, reloadChildren: true)
+                self.quiet = false
+                if let pending = self.pendingReveal { self.reveal(pending) }
+            }
+        }
+    }
+
+    private var pendingReveal: URL?
 
     required init?(coder: NSCoder) { fatalError() }
 
@@ -71,11 +84,13 @@ final class FolderSidebar: NSView, NSOutlineViewDataSource, NSOutlineViewDelegat
     }
 
     func outlineView(_ outlineView: NSOutlineView, numberOfChildrenOfItem item: Any?) -> Int {
-        ((item as? Node) ?? root).load().count
+        let node = (item as? Node) ?? root
+        if node.children == nil { load(node) }
+        return node.children?.count ?? 0
     }
 
     func outlineView(_ outlineView: NSOutlineView, child index: Int, ofItem item: Any?) -> Any {
-        ((item as? Node) ?? root).load()[index]
+        ((item as? Node) ?? root).children?[index] ?? root
     }
 
     func outlineView(_ outlineView: NSOutlineView, isItemExpandable item: Any) -> Bool {
@@ -107,7 +122,7 @@ final class FolderSidebar: NSView, NSOutlineViewDataSource, NSOutlineViewDelegat
             return cell
         }()
         cell.textField?.stringValue = node.url.lastPathComponent
-        cell.imageView?.image = NSImage(systemSymbolName: node.isFolder ? "folder" : "doc", accessibilityDescription: nil)
+        cell.imageView?.image = node.isFolder ? DirectoryScanner.folderOutlineIcon : node.isCloudOnly ? DirectoryScanner.cloudIcon : DirectoryScanner.fileIcon
         return cell
     }
 
@@ -121,13 +136,26 @@ final class FolderSidebar: NSView, NSOutlineViewDataSource, NSOutlineViewDelegat
         var chain: [Node] = []
         var folder = root
         let parts = url.standardizedFileURL.pathComponents.dropFirst(root.url.standardizedFileURL.pathComponents.count)
+        pendingReveal = nil
         for part in parts {
-            guard let next = folder.load().first(where: { $0.url.lastPathComponent == part }) else { return }
+            guard let children = folder.children else {
+                // Not read yet: finish revealing when it has been.
+                pendingReveal = url
+                load(folder)
+                break
+            }
+            guard let next = children.first(where: { $0.url.lastPathComponent == part }) else { return }
             chain.append(next)
             folder = next
         }
+        if pendingReveal != nil, chain.isEmpty { return }
         quiet = true
         for node in chain.dropLast() { outline.expandItem(node) }
+        if pendingReveal != nil {
+            if let deepest = chain.last { outline.expandItem(deepest) }
+            quiet = false
+            return
+        }
         if let last = chain.last {
             let row = outline.row(forItem: last)
             if row >= 0 {
@@ -144,6 +172,10 @@ final class FolderSidebar: NSView, NSOutlineViewDataSource, NSOutlineViewDelegat
     var testVisibleNames: [String] {
         (0..<outline.numberOfRows).compactMap { (outline.item(atRow: $0) as? Node)?.url.lastPathComponent }
     }
+
+    /// Gives the tree the keyboard, as a click in it would.
+    func testFocus() { window?.makeFirstResponder(outline) }
+    var testHasFocus: Bool { (window?.firstResponder as? NSView)?.isDescendant(of: self) ?? false }
 
     func testSelect(named name: String) {
         let row = (0..<outline.numberOfRows).first { (outline.item(atRow: $0) as? Node)?.url.lastPathComponent == name } ?? -1

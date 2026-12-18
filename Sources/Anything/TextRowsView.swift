@@ -97,7 +97,9 @@ final class TextRowsView: RowsView, Findable, NSMenuItemValidation {
                 self.needsDisplay = true
                 self.report()
                 if !done {
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { [weak self] in self?.poll() }
+                    // Before the first rows exist, ask again almost at once: the first screen should not
+                    // wait out the relaxed interval that is right for a long index in progress.
+                    DispatchQueue.main.asyncAfter(deadline: .now() + (rows == 0 ? 0.003 : 0.1)) { [weak self] in self?.poll() }
                 }
             }
         }

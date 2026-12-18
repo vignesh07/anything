@@ -205,11 +205,33 @@ enum UITest {
                       wait { f.testNames == ["zeta-dir", "alpha 9.txt", "alpha 10.txt", "beta.txt"] }, "names=\(main { f.testNames })")
                 // The same window is a browser: the tree mirrors the folder and drives the main pane.
                 if let tree = main({ folderDoc.testSidebar }) {
-                    check("browser: sidebar lists the folder", main { tree.testVisibleNames } == ["zeta-dir", "alpha 9.txt", "alpha 10.txt", "beta.txt"])
+                    check("browser: sidebar lists the folder", wait { tree.testVisibleNames == ["zeta-dir", "alpha 9.txt", "alpha 10.txt", "beta.txt"] },
+                          "names=\(main { tree.testVisibleNames })")
                     main { tree.testSelect(named: "beta.txt") }
                     check("browser: selecting a file shows it in the same window",
                           content(folderDoc, TextRowsView.self) != nil && main { folderDoc.url.lastPathComponent } == "beta.txt")
                     check("browser: no extra window was opened", main { DocumentWindowController.all.filter { $0.url.path.contains("ui-folder") }.count } == 1)
+                    // Arrowing through files: focus stays in the tree, and files passed over are released.
+                    main {
+                        tree.testFocus()
+                        for name in ["alpha 9.txt", "alpha 10.txt", "beta.txt", "alpha 9.txt", "alpha 10.txt"] { tree.testSelect(named: name) }
+                    }
+                    check("browser: the last file selected is the one shown",
+                          wait { folderDoc.url.lastPathComponent == "alpha 10.txt" && folderDoc.testContent is TextRowsView })
+                    check("browser: keyboard focus stays in the sidebar", main { tree.testHasFocus })
+                    // Switch files at the worst moment: after an open request has left for the renderer
+                    // and before its reply. The renderer opens that file; it must be told to close it.
+                    main {
+                        folderDoc.testAfterSend = { tree.testSelect(named: "beta.txt") }
+                        tree.testSelect(named: "alpha 9.txt")
+                    }
+                    _ = wait { folderDoc.url.lastPathComponent == "beta.txt" && folderDoc.testContent is TextRowsView }
+                    usleep(600_000)
+                    var held = -1
+                    let asked = DispatchSemaphore(value: 0)
+                    main { Renderer.shared.proxy.openCount { held = $0; asked.signal() } }
+                    _ = asked.wait(timeout: .now() + 5)
+                    check("browser: files skipped while scrubbing are closed in the renderer", held == 1, "renderer holds \(held) documents")
                     main { tree.testSelect(named: "zeta-dir") }
                     check("browser: selecting a folder lists it", content(folderDoc, FolderContentView.self) != nil)
                     main { folderDoc.toggleSidebar(nil) }

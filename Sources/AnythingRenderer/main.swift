@@ -180,6 +180,13 @@ final class Session: NSObject, RendererXPC {
         }
     }
 
+    func openCount(reply: @escaping (Int) -> Void) {
+        lock.lock()
+        let n = docs.count
+        lock.unlock()
+        reply(n)
+    }
+
     func probeSandbox(reply: @escaping ([String: Bool]) -> Void) {
         reply(SandboxProbe.run())
     }

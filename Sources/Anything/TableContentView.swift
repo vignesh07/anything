@@ -518,7 +518,8 @@ final class TableContentView: NSView, Findable {
                 }
                 self.apply()
                 if !info.done {
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) { [weak self] in self?.poll() }
+                    let empty = (info.sheets.first?.rows ?? 0) == 0
+                    DispatchQueue.main.asyncAfter(deadline: .now() + (empty ? 0.003 : 0.12)) { [weak self] in self?.poll() }
                 }
             }
         }

@@ -25,6 +25,8 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTo
     private var resets: [Date] = []
     /// The user agreed to web rendering for this window only.
     private var webAllowedOnce = false
+    /// A cloud-only file the user agreed to download by opening it.
+    private var downloadApproved: URL?
     /// Process age when a view first reported real content; measured only for `-Dump`.
     private var firstContent: Double?
     private let shield = NSButton()
@@ -162,6 +164,7 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTo
     // Test support
     var testContent: NSView? { content }
     var testSidebar: FolderSidebar? { sidebar }
+    var testAfterSend: (() -> Void)?
 
     /// Seconds since this process was created, from the kernel's own record of when that was.
     private static func processAge() -> Double {
@@ -218,19 +221,53 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTo
             for i in 0..<3 { modeControl.setEnabled(false, forSegment: i) }
             return
         }
-        let handle: FileHandle
-        do {
-            handle = try FileHandle(forReadingFrom: url)
-        } catch {
-            return showMessage("lock", "Can’t open this file", error.localizedDescription)
+        // A cloud file that is not on this Mac yet downloads when opened, possibly gigabytes.
+        // Browsing past one must not trigger that, so it waits for an explicit click.
+        var st = stat()
+        if stat(url.path, &st) == 0, st.st_flags & UInt32(SF_DATALESS) != 0, downloadApproved != url {
+            let button = NSButton(title: "Download and Open", target: self, action: #selector(approveDownload))
+            button.bezelStyle = .rounded
+            button.controlSize = .large
+            install(MessageView(symbol: "icloud.and.arrow.down", title: "This file is in the cloud",
+                                detail: "It has not been downloaded to this Mac. Opening it will fetch \(byteString(Int64(st.st_size))).",
+                                buttons: [button]))
+            window?.subtitle = "Not downloaded"
+            statusLabel.stringValue = ""
+            for i in 0..<3 { modeControl.setEnabled(false, forSegment: i) }
+            return
         }
+        // Opening can block (a slow disk, a network volume, a download), so it never happens on the main thread.
+        let target = url
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let result = Result { try FileHandle(forReadingFrom: target) }
+            DispatchQueue.main.async {
+                guard let self, gen == self.generation else { return }
+                switch result {
+                case .success(let handle): self.send(handle, gen: gen)
+                case .failure(let error): self.showMessage("lock", "Can’t open this file", error.localizedDescription)
+                }
+            }
+        }
+    }
+
+    @objc private func approveDownload() {
+        downloadApproved = url
+        load()
+    }
+
+    private func send(_ handle: FileHandle, gen: Int) {
         let proxy = Renderer.shared.proxy { [weak self] in
             guard let self, gen == self.generation, self.docID == 0 else { return }
             self.showMessage("exclamationmark.triangle", "The renderer stopped", "It could not open this file. The app itself is unaffected.")
         }
         proxy.open(handle, name: url.lastPathComponent) { [weak self] id, data, error in
             DispatchQueue.main.async {
-                guard let self, gen == self.generation else { return }
+                // The window moved on (another file, or closed) while this one was opening. The renderer
+                // still opened it, so it must be told to let go, or the mapping and its index thread leak.
+                guard let self, gen == self.generation else {
+                    if id != 0 { Renderer.shared.proxy.close(id) }
+                    return
+                }
                 guard id != 0, let data, let info = try? JSONDecoder().decode(DocInfo.self, from: data) else {
                     return self.showMessage("exclamationmark.triangle", "Can’t read this file", error ?? "Unknown error")
                 }
@@ -251,6 +288,10 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTo
                 }
             }
         }
+        // Test seam: runs once, right after the request leaves and before its reply can arrive.
+        let hook = testAfterSend
+        testAfterSend = nil
+        hook?()
     }
 
     private func attachSidebar(root: URL) {
@@ -290,7 +331,9 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTo
         view.autoresizingMask = [.width, .height]
         container.addSubview(view)
         content = view
-        window?.makeFirstResponder(view)
+        // When the sidebar has the keyboard, it keeps it: arrowing through files must not lose focus.
+        let inSidebar = (window?.firstResponder as? NSView)?.isDescendant(of: sidebarHost) ?? false
+        if !inSidebar { window?.makeFirstResponder(view) }
     }
 
     private func showMessage(_ symbol: String, _ title: String, _ detail: String) {

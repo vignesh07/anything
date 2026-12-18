@@ -48,6 +48,8 @@ public let rendererServiceName = "app.anything.Anything.Renderer"
     /// A picture stored inside a document, decoded to pixels like any other image.
     func media(_ doc: Int, path: String, maxPixel: Int, reply: @escaping (Data?, Int, Int, Int) -> Void)
     func probeSandbox(reply: @escaping ([String: Bool]) -> Void)
+    /// How many documents this connection holds open; lets tests prove nothing is leaked.
+    func openCount(reply: @escaping (Int) -> Void)
 }
 
 public struct DocInfo: Codable {
