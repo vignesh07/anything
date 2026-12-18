@@ -1023,3 +1023,85 @@ final class MediaTests: XCTestCase {
         XCTAssertNil(try Document(fd: Darwin.open("/bin/ls", O_RDONLY), name: "ls").media())
     }
 }
+
+final class ConversionTests: XCTestCase {
+    func doc(_ name: String, _ data: Data) throws -> Document {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("anything-cv-\(UUID().uuidString)-\(name)")
+        try data.write(to: url)
+        defer { try? FileManager.default.removeItem(at: url) }
+        return try Document(fd: Darwin.open(url.path, O_RDONLY), name: name)
+    }
+
+    func rows(_ d: Document) -> [String] {
+        let t = d.text
+        while !t.status().done { usleep(1000) }
+        return t.rows(start: 0, count: 100).rows
+    }
+
+    func testUTF16TextIsReadableAndSearchable() throws {
+        for encoding in [String.Encoding.utf16LittleEndian, .utf16BigEndian] {
+            let bom: [UInt8] = encoding == .utf16LittleEndian ? [0xFF, 0xFE] : [0xFE, 0xFF]
+            let d = try doc("u.txt", Data(bom) + "héllo wörld\nsecond 😀 line\n".data(using: encoding)!)
+            XCTAssertEqual(d.info.kind, "text")
+            XCTAssertEqual(rows(d), ["héllo wörld", "second 😀 line"])
+            let m = try XCTUnwrap(d.find(Array("LINE".utf8), from: 0, backwards: false))
+            XCTAssertEqual([m.row, m.column], [1, 10])
+            // The hex view still searches the file's real bytes, where this text is not UTF-8.
+            XCTAssertNil(d.find(Array("line".utf8), from: 0, backwards: false, raw: true))
+            XCTAssertEqual(d.file.data(offset: 0, count: 2), Data(bom))
+        }
+    }
+
+    func testClassicMacLineEndings() throws {
+        let d = try doc("old.txt", Data("one\rtwo\rthree".utf8))
+        XCTAssertEqual(rows(d), ["one", "two", "three"])
+        XCTAssertNotNil(d.info.note)
+        // Windows line endings are not mistaken for it.
+        let crlf = try doc("win.txt", Data("one\r\ntwo".utf8))
+        XCTAssertEqual(rows(crlf), ["one", "two"])
+        XCTAssertNil(crlf.info.note)
+    }
+
+    func testPropertyListsOpenAsATree() throws {
+        let plist: [String: Any] = ["name": "Anything", "enabled": true, "count": 3, "tags": ["a", "b"],
+                                    "blob": Data([1, 2, 3]), "when": Date(timeIntervalSince1970: 0)]
+        for format in [PropertyListSerialization.PropertyListFormat.binary, .xml] {
+            let d = try doc("x.plist", try PropertyListSerialization.data(fromPropertyList: plist, format: format, options: 0))
+            XCTAssertEqual(d.info.preview, "json")
+            let root = try XCTUnwrap(d.jsonNodes(parent: -1, skip: 0, count: 1)).items[0]
+            let items = try XCTUnwrap(d.jsonNodes(parent: root.id, skip: 0, count: 20)).items
+            XCTAssertEqual(items.map { $0.key ?? "" }, ["blob", "count", "enabled", "name", "tags", "when"])
+            XCTAssertEqual(items[0].value, "<3 bytes> 010203")
+            XCTAssertEqual(items[1].value, "3")
+            XCTAssertEqual(items[2].kind, 4, "booleans stay booleans")
+            XCTAssertEqual(items[5].value, "1970-01-01T00:00:00Z")
+        }
+        // Not a plist despite the name: no tree, and no crash.
+        XCTAssertNotEqual(try doc("fake.plist", Data("not a plist at all".utf8)).info.preview, "json")
+    }
+
+    func testTarListing() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("anything-tar-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir.appendingPathComponent("src/deep"), withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        try Data(repeating: 7, count: 1500).write(to: dir.appendingPathComponent("src/a.bin"))
+        let long = String(repeating: "n", count: 140) + ".txt"
+        try Data("x".utf8).write(to: dir.appendingPathComponent("src/deep/" + long))
+        let out = dir.appendingPathComponent("t.tar")
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: "/usr/bin/tar")
+        p.currentDirectoryURL = dir
+        p.arguments = ["-cf", out.path, "src"]
+        try p.run()
+        p.waitUntilExit()
+        let d = try Document(fd: Darwin.open(out.path, O_RDONLY), name: "t.tar")
+        XCTAssertEqual(d.info.kind, "archive")
+        let entries = d.archiveEntries()
+        XCTAssertEqual(entries.first { $0.name.hasSuffix("a.bin") }?.size, 1500)
+        XCTAssertTrue(entries.contains { $0.name.hasSuffix(long) }, "long names survive")
+        XCTAssertTrue(entries.contains { $0.isDirectory })
+        // Truncated mid-entry: lists what is intact and stops.
+        let whole = try Data(contentsOf: out)
+        _ = try doc("cut.tar", whole.prefix(700)).archiveEntries()
+    }
+}

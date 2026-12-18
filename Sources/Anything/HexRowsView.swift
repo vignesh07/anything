@@ -135,7 +135,7 @@ final class HexRowsView: RowsView, Findable {
             from = backwards ? fileSize : 0
         }
         let needle = Data(query.utf8)
-        Renderer.shared.proxy.find(doc, needle: needle, from: from, backwards: backwards) { [weak self] offset, _, _, _ in
+        Renderer.shared.proxy.find(doc, needle: needle, from: from, backwards: backwards, raw: true) { [weak self] offset, _, _, _ in
             DispatchQueue.main.async {
                 guard let self, query == self.lastQuery else { return }
                 if offset < 0 {

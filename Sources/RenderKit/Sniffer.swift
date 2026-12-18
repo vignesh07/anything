@@ -83,7 +83,7 @@ enum Sniffer {
         if str(0, "bplist") { return ("binary", "Binary property list") }
         if str(0, "RIFF"), str(8, "WAVE") { return ("media", "WAV audio") }
         if str(0, "RIFF"), str(8, "AVI ") { return ("binary", "AVI video") }
-        if str(257, "ustar") { return ("binary", "tar archive") }
+        if str(257, "ustar") { return ("archive", "tar archive") }
         if at(0, [0xFF, 0xFE]) || at(0, [0xFE, 0xFF]) { return ("binary", "UTF-16 text") }
 
         if isText(f) { return ("text", textName(ext)) }

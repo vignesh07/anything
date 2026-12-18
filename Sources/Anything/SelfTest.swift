@@ -66,7 +66,7 @@ enum SelfTest {
                 }
                 check("text: random access to last row", tail == ["entry 399999 the quick brown fox"])
                 let match: (Int64, Int, Int)? = wait("find") { reply in
-                    proxy.find(id, needle: Data("ENTRY 314159 ".utf8), from: 0, backwards: false) { o, r, c, _ in reply((o, r, c)) }
+                    proxy.find(id, needle: Data("ENTRY 314159 ".utf8), from: 0, backwards: false, raw: false) { o, r, c, _ in reply((o, r, c)) }
                 }
                 check("text: find", match?.1 == 314_159 && match?.2 == 0)
                 let head: Data? = wait("bytes") { reply in proxy.bytes(id, offset: 0, count: 7) { reply($0 ?? Data()) } }

@@ -335,7 +335,7 @@ final class TextRowsView: RowsView, Findable, NSMenuItemValidation {
         } else {
             from = lastMatch! + (backwards ? -1 : 1)
         }
-        Renderer.shared.proxy.find(doc, needle: Data(query.utf8), from: from, backwards: backwards) { [weak self] offset, row, col, length in
+        Renderer.shared.proxy.find(doc, needle: Data(query.utf8), from: from, backwards: backwards, raw: false) { [weak self] offset, row, col, length in
             DispatchQueue.main.async {
                 guard let self, query == self.lastQuery else { return }
                 if offset < 0 {

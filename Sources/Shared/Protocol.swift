@@ -16,8 +16,9 @@ public let rendererServiceName = "app.anything.Anything.Renderer"
     /// reply: (row strings, line number per row with 0 marking the continuation of a
     /// long line, colour spans as UInt16s: per row a count then (start, length, token) triples)
     func textRows(_ doc: Int, start: Int, count: Int, reply: @escaping ([String], [Int], Data) -> Void)
+    /// `raw` searches the file's bytes (hex view) rather than the text as displayed.
     /// reply: (byte offset or -1, row, UTF-16 column in row, UTF-16 length)
-    func find(_ doc: Int, needle: Data, from: Int64, backwards: Bool, reply: @escaping (Int64, Int, Int, Int) -> Void)
+    func find(_ doc: Int, needle: Data, from: Int64, backwards: Bool, raw: Bool, reply: @escaping (Int64, Int, Int, Int) -> Void)
     /// reply: (BGRA premultiplied sRGB pixels, width, height, bytesPerRow)
     func image(_ doc: Int, maxPixel: Int, reply: @escaping (Data?, Int, Int, Int) -> Void)
     func pdfPage(_ doc: Int, page: Int, pixelWidth: Int, reply: @escaping (Data?, Int, Int, Int) -> Void)

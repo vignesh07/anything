@@ -69,11 +69,11 @@ final class Session: NSObject, RendererXPC {
         }
     }
 
-    func find(_ doc: Int, needle: Data, from: Int64, backwards: Bool,
+    func find(_ doc: Int, needle: Data, from: Int64, backwards: Bool, raw: Bool,
               reply: @escaping (Int64, Int, Int, Int) -> Void) {
         guard let d = self.doc(doc) else { return reply(-1, 0, 0, 0) }
         work.async {
-            if let m = d.find([UInt8](needle), from: Int(from), backwards: backwards) {
+            if let m = d.find([UInt8](needle), from: Int(from), backwards: backwards, raw: raw) {
                 reply(Int64(m.offset), m.row, m.column, m.length)
             } else {
                 reply(-1, 0, 0, 0)

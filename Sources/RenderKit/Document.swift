@@ -21,6 +21,10 @@ public final class Document {
     private var tape: JSONTape?
     private var tapeTried = false
     private var player: MediaPlayer?
+    /// What the text view reads: the file itself, or a UTF-8 copy when the file is in another encoding.
+    private var textSource: MappedFile
+    /// A JSON rendering of the file, when it is a property list.
+    private var jsonSource: MappedFile?
     private var playerTried = false
     private let lock = NSLock()
     private var textIndex: TextIndex?
@@ -35,6 +39,7 @@ public final class Document {
         let file = try MappedFile(fd: fd)
         self.file = file
         self.name = name
+        textSource = file
         var (kind, typeName) = Sniffer.sniff(file, name: name)
         var info = DocInfo(size: Int64(file.size), kind: kind, typeName: typeName)
         let ext = (name as NSString).pathExtension.lowercased()
@@ -99,7 +104,19 @@ public final class Document {
         }
         info.kind = kind
         info.typeName = typeName
-        if kind == "text" {
+        if typeName == "UTF-16 text", let converted = Conversions.utf8(fromUTF16: file) {
+            textSource = converted
+            (kind, info.kind) = ("text", "text")
+            info.note = "Converted from UTF-16 for display"
+        } else if kind == "text", let converted = Conversions.normalizingCarriageReturns(file) {
+            textSource = converted
+            info.note = "Classic Mac line endings"
+        }
+        if ext == "plist" || typeName == "Binary property list", let json = Conversions.json(fromPropertyList: file) {
+            jsonSource = json
+            info.preview = "json"
+            if kind == "text" { (typeName, info.typeName) = ("Property list", "Property list") }
+        } else if kind == "text" {
             if ["md", "markdown", "mdown"].contains(ext), file.size <= Markdown.maxBytes { info.preview = "markdown" }
             // HTML and SVG are rendered by a locked-down web view in the app; see WebContentView.
             if ["html", "htm", "xhtml"].contains(ext), file.size <= 32 << 20 { info.preview = "html" }
@@ -156,8 +173,8 @@ public final class Document {
         defer { lock.unlock() }
         if let textIndex { return textIndex }
         var language = info.kind == "text" ? Languages.named(name) : nil
-        if let l = language, l.stateful, file.size > Self.statefulHighlightLimit { language = nil }
-        let t = TextIndex(file: file, language: language)
+        if let l = language, l.stateful, textSource.size > Self.statefulHighlightLimit { language = nil }
+        let t = TextIndex(file: textSource, language: language)
         textIndex = t
         return t
     }
@@ -326,7 +343,7 @@ public final class Document {
         dataLock.lock()
         if !tapeTried {
             tapeTried = true
-            tape = JSONTape(file: file)
+            tape = JSONTape(file: jsonSource ?? file)
         }
         let t = tape
         dataLock.unlock()
@@ -354,7 +371,8 @@ public final class Document {
     }
 
     public func archiveEntries() -> [ArchiveEntry] {
-        info.kind == "archive" ? Zip.entries(file) : []
+        guard info.kind == "archive" else { return [] }
+        return info.typeName == "tar archive" ? Tar.entries(file) : Zip.entries(file)
     }
 
     public struct Match {
@@ -365,23 +383,26 @@ public final class Document {
     }
 
     /// A newer search on the same document cancels an older one.
-    public func find(_ needle: [UInt8], from: Int, backwards: Bool) -> Match? {
+    public func find(_ needle: [UInt8], from: Int, backwards: Bool, raw: Bool = false) -> Match? {
         lock.lock()
         findGeneration += 1
         let generation = findGeneration
         lock.unlock()
+        // `raw` searches the file's own bytes (the hex view); otherwise the text as displayed.
+        let source = raw ? file : textSource
         let cancelled = { [self] () -> Bool in
             lock.lock()
             defer { lock.unlock() }
             return findGeneration != generation
         }
-        guard let off = ByteSearch.find(file.base, file.size, needle: needle, from: from,
+        guard let off = ByteSearch.find(source.base, source.size, needle: needle, from: from,
                                         backwards: backwards, cancelled: cancelled) else { return nil }
+        if raw { return Match(offset: off, row: 0, column: 0, length: needle.count) }
         guard let (row, start) = text.row(containing: off) else {
             return Match(offset: off, row: 0, column: 0, length: 0)
         }
-        let column = TextIndex.decode(file.base + start, off - start).utf16.count
-        let length = TextIndex.decode(file.base + off, needle.count).utf16.count
+        let column = TextIndex.decode(textSource.base + start, off - start).utf16.count
+        let length = TextIndex.decode(textSource.base + off, needle.count).utf16.count
         return Match(offset: off, row: row, column: column, length: length)
     }
 }

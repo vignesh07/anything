@@ -22,11 +22,13 @@ the renderer, and the app tells you so and carries on.
 | Pages, Numbers, Keynote                | The preview the file itself carries (PDF or image), when it has one |
 | MP4, MOV, M4A, MP3, WAV, AIFF, FLAC, CAF | Played inside the sandbox: the renderer decodes and sends finished frames |
 | JSON                                   | Collapsible tree with typed colours; huge arrays load a page at a time |
-| ZIP and ZIP containers (docx, jar, apk, epub, ipa…) | Contents listing, nothing extracted |
+| Property lists (binary and XML)        | The same collapsible tree as JSON |
+| ZIP, tar and ZIP containers (jar, apk, epub, ipa…) | Contents listing, nothing extracted |
 | Text, code, logs, JSON, CSV…           | Syntax highlighting for ~50 languages, line numbers, selection, copy, find |
 | Everything else                        | Identified by content, shown as hex               |
 
-Any file can be switched to Text or Hex (⌘2, ⌘3). Light and dark follow the
+Any file can be switched to Text or Hex (⌘2, ⌘3). UTF-16 text and classic Mac
+line endings are converted for reading; Hex always shows the file's real bytes. Light and dark follow the
 system or can be pinned from View ▸ Appearance.
 
 ## Speed
@@ -99,8 +101,8 @@ build/Anything.app/Contents/MacOS/Anything --uitest     # drives the real views 
 ## Not yet
 
 Video formats macOS cannot decode (MKV, WebM, AVI), page-accurate Office layout, charts and formulas in
-spreadsheets, old binary Office formats (.doc, .xls, .ppt), regex search,
-UTF-16 text, folders, auto-update.
+spreadsheets, old binary Office formats (.doc, .xls, .ppt), compressed tar
+listings, regex search, folders, auto-update.
 
 ## License
 

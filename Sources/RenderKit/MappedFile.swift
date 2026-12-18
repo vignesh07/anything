@@ -55,10 +55,23 @@ public final class MappedFile {
         self.fd = fd
     }
 
+    /// Bytes held in memory rather than mapped: text converted from another encoding,
+    /// or a document re-expressed in a form an existing view understands.
+    public init(copying data: Data) {
+        let p = UnsafeMutablePointer<UInt8>.allocate(capacity: max(data.count, 1))
+        p.pointee = 0
+        data.copyBytes(to: p, count: data.count)
+        map = nil
+        empty = p
+        base = UnsafePointer(p)
+        size = data.count
+        fd = -1
+    }
+
     deinit {
         if let map { munmap(map, size) }
         empty?.deallocate()
-        Darwin.close(fd)
+        if fd >= 0 { Darwin.close(fd) }
     }
 
     public func data(offset: Int, count: Int) -> Data {
