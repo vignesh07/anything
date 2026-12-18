@@ -13,6 +13,12 @@ import Foundation
 /// screen of a huge file is ready after the first segment, not the last.
 public final class TextIndex {
     public static let maxRowBytes = 2000
+    /// Threads used for indexing and search. `ANYTHING_THREADS` overrides it, so benchmarks
+    /// can report per-core speed alongside the all-core figure.
+    static let cores: Int = {
+        let limit = ProcessInfo.processInfo.environment["ANYTHING_THREADS"].flatMap { Int($0) } ?? Int.max
+        return max(1, min(ProcessInfo.processInfo.activeProcessorCount, limit))
+    }()
     static let stride = 1024
 
     struct State {
@@ -192,7 +198,7 @@ public final class TextIndex {
         var finished: [Int: Scanned] = [:]
         var failed = false
         let group = DispatchGroup()
-        let workers = max(1, min(ProcessInfo.processInfo.activeProcessorCount, count))
+        let workers = max(1, min(Self.cores, count))
         for _ in 0..<workers {
             group.enter()
             let worker = Thread { [self] in
@@ -400,7 +406,7 @@ enum ByteSearch {
             guard a <= last else { return nil }
             if let r = scan(a, a + chunk) { return r }
             a += chunk
-            let workers = max(1, ProcessInfo.processInfo.activeProcessorCount)
+            let workers = TextIndex.cores
             var results = [Int](repeating: -1, count: workers)
             while a <= last {
                 if cancelled() { return nil }

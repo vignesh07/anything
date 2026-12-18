@@ -20,6 +20,8 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTo
     private var resets: [Date] = []
     /// The user agreed to web rendering for this window only.
     private var webAllowedOnce = false
+    /// Process age when a view first reported real content; measured only for `-Dump`.
+    private var firstContent: Double?
     private let shield = NSButton()
     private let container = NSView()
     private let statusLabel = NSTextField(labelWithString: "")
@@ -146,8 +148,18 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTo
     // Test support
     var testContent: NSView? { content }
 
+    /// Seconds since this process was created, from the kernel's own record of when that was.
+    private static func processAge() -> Double {
+        var info = kinfo_proc()
+        var size = MemoryLayout<kinfo_proc>.stride
+        var mib = [CTL_KERN, KERN_PROC, KERN_PROC_PID, getpid()]
+        guard sysctl(&mib, 4, &info, &size, nil, 0) == 0 else { return -1 }
+        let started = info.kp_proc.p_starttime
+        return Date().timeIntervalSince1970 - (Double(started.tv_sec) + Double(started.tv_usec) / 1e6)
+    }
+
     private func dump() {
-        var lines = ["file: \(url.lastPathComponent)", "type: \(window?.subtitle ?? "")",
+        var lines = ["launch to first content: \(firstContent.map { String(format: "%.0f ms", $0 * 1000) } ?? "never")","file: \(url.lastPathComponent)", "type: \(window?.subtitle ?? "")",
                      "view: \(content.map { String(describing: type(of: $0)) } ?? "none")",
                      "status: \(statusLabel.stringValue)", "badge: \(shield.title)"]
         if let rich = content as? MarkdownContentView { lines.append("text: " + rich.testString.prefix(600).replacingOccurrences(of: "\n", with: " ⏎ ")) }
@@ -244,6 +256,8 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTo
         let note = info.note
         let status: (String) -> Void = { [weak self] text in
             self?.statusLabel.stringValue = note.map { "\(text)  ·  \($0)" } ?? text
+            // Placeholder states end with an ellipsis; anything else means content is on screen.
+            if let self, self.firstContent == nil, !text.isEmpty, !text.hasSuffix("…") { self.firstContent = Self.processAge() }
         }
         showTier(web: false)
         if newMode == .preview, needsWebEngine {

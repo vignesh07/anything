@@ -41,21 +41,39 @@ is kept, so the index for 33 million lines is about half a megabyte. Search
 compares two rare bytes of the needle across 16 positions at a time and fans
 out across cores when a match is not nearby.
 
-Measured on a 4.29 GB log (33.5 million lines), Apple M5, file already in the
-page cache, `swift run -c release AnythingBench <file> <needle>`:
+Measured on an Apple M5 (4 performance + 6 efficiency cores), files already in the
+page cache, best of three. Reproduce with `swift run -c release AnythingBench <file> [needle]`;
+`ANYTHING_THREADS=1` gives the one-core figure.
 
-| Task                              | Anything       | Reference                         |
-| --------------------------------- | -------------- | --------------------------------- |
-| Index every line                  | 33 ms (130 GB/s) | `wc -l`: 3,186 ms (1.35 GB/s)   |
-| Case-insensitive search, full scan | 50–100 ms (43–87 GB/s) | ripgrep 14 `-i -F`: 960–1,360 ms; `grep -i -F`: 65,700 ms |
+**4.29 GB log, 33.5 million lines**
 
-Read these with care. The file was cached, so this measures memory speed, not
-disk; a cold file is limited by the SSD. Anything uses all ten cores on one file
-while ripgrep searches a single file on one thread, and the ripgrep here was an
-Intel build under Rosetta, so a native build would be faster than shown. The
-techniques are known ones (vectorised newline masks, Muła's two-byte filter,
-rare-byte selection) applied to one file in parallel; nothing here is claimed as
-a new algorithm.
+| Task | Anything, one core | Anything, all cores | Reference (one thread) |
+| --- | --- | --- | --- |
+| Index every line | 185 ms (23 GB/s) | 36 ms (120 GB/s) | `wc -l`: 2,967 ms (1.45 GB/s) |
+| Case-insensitive search, rare needle | 202 ms (21 GB/s) | 50 ms (86 GB/s) | ripgrep 14 `-i -F`: 918 ms (4.7 GB/s) |
+| Case-insensitive search, worst-case needle | 495 ms (8.7 GB/s) | 91 ms (47 GB/s) | ripgrep 14 `-i -F`: 926 ms (4.6 GB/s); `grep -F`: 11,115 ms |
+
+**Structured files: time until the view can be shown**
+
+| File | Anything | Reference |
+| --- | --- | --- |
+| 60 MB JSON, 4.8 million values | 103 ms to a browsable tree | `jq length`: 799 ms; Python `json.load`: 587 ms |
+| 330 MB CSV, 2.4 million records | 194 ms until every row is addressable | Python `csv.reader`: 2,073 ms |
+
+**Whole app**
+
+| Measure | Anything | Reference |
+| --- | --- | --- |
+| Memory with a 0.52 GB log open | 57 MB (app and renderer together) | TextEdit: 529 MB |
+| Launch to first content, app not running | 350–500 ms for PDF, image, JSON, Excel and source files; 420–730 ms for the 4.29 GB log | not measured for other apps |
+
+Read these with care. Everything was cached, so this measures memory speed, not
+disk; a cold file is limited by the SSD. The ripgrep here is an Intel build
+running under Rosetta, so a native build would be faster than shown, and
+ripgrep does far more than literal search. No other large-file viewer (Sublime
+Text, Hex Fiend, klogg, lnav) was measured. The techniques are known ones
+(vectorised newline masks, Muła's two-byte filter, rare-byte selection) applied
+to one file in parallel; nothing here is claimed as a new algorithm.
 
 ## How the sandbox works
 

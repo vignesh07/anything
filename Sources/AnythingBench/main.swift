@@ -44,3 +44,24 @@ for pass in 1...3 {
     let e = ms(t)
     print(String(format: "find pass %d     %8.1f ms   %@   %@", pass, e, rate(m.map { $0.offset } ?? size, e), m.map { "match at byte \($0.offset), row \($0.row)" } ?? "no match (full scan)"))
 }
+
+// Structured formats: how long until the first screen of a tree or table can be shown.
+if args[1].hasSuffix(".json") {
+    for pass in 1...3 {
+        t = Date()
+        let fresh = try Document(fd: open(args[1], O_RDONLY), name: "bench.json")
+        let root = fresh.jsonNodes(parent: -1, skip: 0, count: 1)
+        let e = ms(t)
+        print(String(format: "json pass %d     %8.1f ms   %@   %@", pass, e, rate(size, e), root == nil ? "INVALID" : "root has \(root!.items[0].count) children"))
+    }
+}
+if args[1].hasSuffix(".csv") {
+    for pass in 1...3 {
+        t = Date()
+        let fresh = try Document(fd: open(args[1], O_RDONLY), name: "bench.csv")
+        var info = fresh.tableInfo()!
+        while !info.done { usleep(200); info = fresh.tableInfo()! }
+        let e = ms(t)
+        print(String(format: "csv pass %d      %8.1f ms   %@   %d records", pass, e, rate(size, e), info.sheets[0].rows))
+    }
+}
