@@ -39,6 +39,7 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTo
         window.representedURL = url
         window.minSize = NSSize(width: 480, height: 320)
         window.tabbingIdentifier = "document"
+        window.isRestorable = false
         window.toolbarStyle = .unified
         window.center()
         window.setFrameAutosaveName("Document")
@@ -227,6 +228,10 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTo
             showTier(web: true)
         }
         switch (newMode, info.preview ?? info.kind) {
+        case (.preview, "table"):
+            install(TableContentView(doc: docID, status: status))
+        case (.preview, "json"):
+            install(JSONContentView(doc: docID, status: status))
         case (.preview, "markdown"):
             install(MarkdownContentView(doc: docID, status: status))
         case (.preview, "html"), (.preview, "svg"):
@@ -281,7 +286,7 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTo
         let query = search.searchField.stringValue
         guard !query.isEmpty, info != nil, docID != 0 else { return }
         // Search runs over the file's bytes, so it needs the text or hex view.
-        if !(content is Findable) { show(info?.kind == "binary" ? .hex : .text) }
+        if !(content is Findable) { show(info?.kind == "text" ? .text : .hex) }
         (content as? Findable)?.find(query, backwards: backwards)
     }
 

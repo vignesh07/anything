@@ -12,6 +12,12 @@ public final class Document {
     private var pdf: CGPDFDocument?
     private let pdfLock = NSLock()
     private var pdfKit: PDFDocument?
+    private let dataLock = NSLock()
+    private var csv: CSVIndex?
+    private var workbook: Workbook?
+    private var workbookTried = false
+    private var tape: JSONTape?
+    private var tapeTried = false
     private let lock = NSLock()
     private var textIndex: TextIndex?
     private var findGeneration = 0
@@ -68,18 +74,32 @@ public final class Document {
             // HTML and SVG are rendered by a locked-down web view in the app; see WebContentView.
             if ["html", "htm", "xhtml"].contains(ext), file.size <= 32 << 20 { info.preview = "html" }
             if ext == "svg", file.size <= 32 << 20 { info.preview = "svg" }
+            if ["csv", "tsv", "tab"].contains(ext) { info.preview = "table" }
+            if ["json", "geojson", "webmanifest"].contains(ext), file.size <= JSONTape.maxBytes { info.preview = "json" }
+        } else if kind == "archive" {
+            let ext = (name as NSString).pathExtension.lowercased()
+            if ["xlsx", "xlsm", "xltx"].contains(ext), Zip.items(file).contains(where: { $0.name == "xl/workbook.xml" }) {
+                info.preview = "table"
+                info.typeName = "Excel workbook"
+            }
         }
         self.info = info
         if kind == "text" { _ = text }
     }
 
-    deinit { textIndex?.cancel() }
+    deinit {
+        textIndex?.cancel()
+        csv?.cancel()
+    }
 
     public func close() {
         lock.lock()
         textIndex?.cancel()
         findGeneration += 1
         lock.unlock()
+        dataLock.lock()
+        csv?.cancel()
+        dataLock.unlock()
     }
 
     /// Any file can be viewed as text; the index is built on first use.
@@ -173,6 +193,98 @@ public final class Document {
         return nil
     }
 
+    // MARK: Tables
+
+    private func csvIndex() -> CSVIndex {
+        dataLock.lock()
+        defer { dataLock.unlock() }
+        if let csv { return csv }
+        let c = CSVIndex(file: file, name: name)
+        csv = c
+        return c
+    }
+
+    private func loadedWorkbook() -> Workbook? {
+        dataLock.lock()
+        defer { dataLock.unlock() }
+        if !workbookTried {
+            workbookTried = true
+            workbook = Workbook(file: file)
+        }
+        return workbook
+    }
+
+    public func tableInfo() -> TableInfo? {
+        guard info.preview == "table" else { return nil }
+        if info.kind == "text" {
+            let s = csvIndex().status()
+            return TableInfo(sheets: [TableSheet(name: "", rows: s.rows, columns: s.columns)], headerRow: true, done: s.done)
+        }
+        guard let book = loadedWorkbook() else { return nil }
+        let cut = book.sheets.contains { $0.truncated }
+        return TableInfo(sheets: book.sheets.map { TableSheet(name: $0.name, rows: $0.rows.count, columns: $0.columns) },
+                         headerRow: false, done: true, note: cut ? "Very large workbook: some rows are not shown" : nil)
+    }
+
+    public func tableRows(sheet: Int, start: Int, count: Int) -> [[String]] {
+        guard info.preview == "table", start >= 0, count > 0 else { return [] }
+        if info.kind == "text" { return csvIndex().rows(start: start, count: count) }
+        guard let book = loadedWorkbook(), sheet >= 0, sheet < book.sheets.count else { return [] }
+        let rows = book.sheets[sheet].rows
+        guard start < rows.count else { return [] }
+        return Array(rows[start..<min(rows.count, start + count)])
+    }
+
+    /// The next cell containing `query`, ignoring case, scanning row by row.
+    public func tableFind(sheet: Int, query: String, row: Int, column: Int, backwards: Bool) -> (row: Int, column: Int)? {
+        guard !query.isEmpty, let total = tableInfo()?.sheets[safe: sheet]?.rows, total > 0 else { return nil }
+        lock.lock()
+        findGeneration += 1
+        let generation = findGeneration
+        lock.unlock()
+        let batch = 2048
+        var r = min(max(row, 0), total - 1)
+        var first = true
+        while r >= 0, r < total {
+            lock.lock()
+            let stale = findGeneration != generation
+            lock.unlock()
+            if stale { return nil }
+            let from = backwards ? max(0, r - batch + 1) : r
+            let rows = tableRows(sheet: sheet, start: from, count: backwards ? r - from + 1 : batch)
+            if rows.isEmpty { return nil }
+            let order = backwards ? Array(rows.indices.reversed()) : Array(rows.indices)
+            for k in order {
+                let cells = rows[k]
+                let isStartRow = first && from + k == row
+                var columns = Array(cells.indices)
+                if backwards { columns.reverse() }
+                for c in columns {
+                    if isStartRow, backwards ? c > column : c < column { continue }
+                    if cells[c].range(of: query, options: .caseInsensitive) != nil { return (from + k, c) }
+                }
+            }
+            first = false
+            r = backwards ? from - 1 : from + rows.count
+        }
+        return nil
+    }
+
+    // MARK: JSON
+
+    /// Nil if the document is not valid JSON or is too large for a tree.
+    public func jsonNodes(parent: Int, skip: Int, count: Int) -> (total: Int, items: [JSONNode])? {
+        guard info.preview == "json" else { return nil }
+        dataLock.lock()
+        if !tapeTried {
+            tapeTried = true
+            tape = JSONTape(file: file)
+        }
+        let t = tape
+        dataLock.unlock()
+        return t?.children(of: parent, skip: skip, count: min(count, 5000))
+    }
+
     public func markdown() -> [MDRun]? {
         guard info.preview == "markdown" else { return nil }
         return Markdown.runs(String(decoding: UnsafeBufferPointer(start: file.base, count: file.size), as: UTF8.self))
@@ -209,4 +321,8 @@ public final class Document {
         let length = TextIndex.decode(file.base + off, needle.count).utf16.count
         return Match(offset: off, row: row, column: column, length: length)
     }
+}
+
+extension Array {
+    subscript(safe i: Int) -> Element? { indices.contains(i) ? self[i] : nil }
 }

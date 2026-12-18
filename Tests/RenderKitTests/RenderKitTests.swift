@@ -559,3 +559,208 @@ final class FastIndexTests: XCTestCase {
         XCTAssertNil(ByteSearch.find(f.base, f.size, needle: [], from: 0, backwards: false) { false })
     }
 }
+
+final class DataViewTests: XCTestCase {
+    var dir: URL!
+
+    override func setUpWithError() throws {
+        dir = FileManager.default.temporaryDirectory.appendingPathComponent("anything-dv-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    }
+
+    override func tearDownWithError() throws { try? FileManager.default.removeItem(at: dir) }
+
+    func doc(_ name: String, _ text: String) throws -> Document {
+        let url = dir.appendingPathComponent(name)
+        try Data(text.utf8).write(to: url)
+        return try Document(fd: Darwin.open(url.path, O_RDONLY), name: name)
+    }
+
+    func table(_ d: Document) -> TableInfo {
+        var info = d.tableInfo()!
+        while !info.done { usleep(1000); info = d.tableInfo()! }
+        return info
+    }
+
+    // MARK: CSV
+
+    func testCSVQuotingAndEmbeddedNewlines() throws {
+        let d = try doc("a.csv", "name,note,n\r\n\"Smith, J\",\"said \"\"hi\"\"\",1\n\"two\nlines\",plain,2\nlast,,3")
+        XCTAssertEqual(d.info.preview, "table")
+        let info = table(d)
+        XCTAssertEqual(info.sheets[0].rows, 4)
+        XCTAssertEqual(info.sheets[0].columns, 3)
+        XCTAssertTrue(info.headerRow)
+        XCTAssertEqual(d.tableRows(sheet: 0, start: 0, count: 10), [
+            ["name", "note", "n"], ["Smith, J", "said \"hi\"", "1"], ["two lines", "plain", "2"], ["last", "", "3"],
+        ])
+        XCTAssertEqual(d.tableRows(sheet: 0, start: 3, count: 10), [["last", "", "3"]])
+    }
+
+    func testDelimiterIsSniffed() throws {
+        // Indexing is asynchronous; wait for it as the app does before reading rows.
+        let semicolons = try doc("s.csv", "a;b;c\n1;2,5;3\n")
+        _ = table(semicolons)
+        XCTAssertEqual(semicolons.tableRows(sheet: 0, start: 1, count: 1), [["1", "2,5", "3"]])
+        let tabs = try doc("t.tsv", "a\tb\n1,2\t3\n")
+        _ = table(tabs)
+        XCTAssertEqual(tabs.tableRows(sheet: 0, start: 1, count: 1), [["1,2", "3"]])
+    }
+
+    func testLargeCSVRandomAccessAndFind() throws {
+        var s = "id,name,value\n"
+        for i in 0..<100_000 { s += "\(i),item \(i),\(i * 3)\n" }
+        let d = try doc("big.csv", s)
+        XCTAssertEqual(table(d).sheets[0].rows, 100_001)
+        XCTAssertEqual(d.tableRows(sheet: 0, start: 99_999, count: 5), [["99998", "item 99998", "299994"], ["99999", "item 99999", "299997"]])
+        let hit = try XCTUnwrap(d.tableFind(sheet: 0, query: "ITEM 54321", row: 0, column: 0, backwards: false))
+        XCTAssertEqual([hit.row, hit.column], [54322, 1])
+        let back = try XCTUnwrap(d.tableFind(sheet: 0, query: "item 7", row: 100_000, column: 2, backwards: true))
+        XCTAssertEqual([back.row, back.column], [80_000, 1])
+        XCTAssertNil(d.tableFind(sheet: 0, query: "absent", row: 0, column: 0, backwards: false))
+    }
+
+    func testUnbalancedQuoteDoesNotSwallowTheFile() throws {
+        let d = try doc("q.csv", "a,b\n\"open,1\n" + String(repeating: "x,y\n", count: 600_000))
+        XCTAssertGreaterThan(table(d).sheets[0].rows, 1000)
+    }
+
+    // MARK: Excel
+
+    func makeWorkbook() throws -> URL {
+        let root = dir.appendingPathComponent("book")
+        let files: [String: String] = [
+            "[Content_Types].xml": "<Types/>",
+            "xl/workbook.xml": """
+            <workbook xmlns:r="r"><sheets><sheet name="Sales" sheetId="1" r:id="rId1"/><sheet name="Notes &amp; more" sheetId="2" r:id="rId2"/></sheets></workbook>
+            """,
+            "xl/_rels/workbook.xml.rels": """
+            <Relationships><Relationship Id="rId1" Target="worksheets/sheet1.xml"/><Relationship Id="rId2" Target="worksheets/other.xml"/></Relationships>
+            """,
+            "xl/sharedStrings.xml": "<sst><si><t>Region</t></si><si><r><t>Rich</t></r><r><t> text</t></r></si><si><t>North</t><rPh><t>ignored</t></rPh></si></sst>",
+            "xl/styles.xml": """
+            <styleSheet><numFmts><numFmt numFmtId="164" formatCode="yyyy-mm-dd"/><numFmt numFmtId="165" formatCode="[Red]#,##0.00"/></numFmts>
+            <cellStyleXfs><xf numFmtId="14"/></cellStyleXfs>
+            <cellXfs><xf numFmtId="0"/><xf numFmtId="164"/><xf numFmtId="9"/><xf numFmtId="165"/><xf numFmtId="22"/></cellXfs></styleSheet>
+            """,
+            "xl/worksheets/sheet1.xml": """
+            <worksheet><sheetData>
+            <row r="1"><c r="A1" t="s"><v>0</v></c><c r="B1" t="s"><v>1</v></c><c r="D1" t="inlineStr"><is><t>Inline</t></is></c></row>
+            <row r="2"><c r="A2" t="s"><v>2</v></c><c r="B2"><v>1234.5</v></c><c r="C2" s="1"><v>45000</v></c><c r="D2" s="2"><v>0.25</v></c></row>
+            <row r="4"><c r="A4" t="b"><v>1</v></c><c r="B4"><v>0.30000000000000004</v></c><c r="C4" s="4"><v>45000.5</v></c><c r="D4" s="3"><v>42</v></c><c r="E4" t="str"><f>A1&amp;"x"</f><v>formula result</v></c></row>
+            </sheetData></worksheet>
+            """,
+            "xl/worksheets/other.xml": "<worksheet><sheetData><row><c t=\"s\"><v>99</v></c><c><v>7</v></c></row></sheetData></worksheet>",
+        ]
+        for (path, text) in files {
+            let url = root.appendingPathComponent(path)
+            try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try Data(text.utf8).write(to: url)
+        }
+        let out = dir.appendingPathComponent("book.xlsx")
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: "/usr/bin/zip")
+        p.currentDirectoryURL = root
+        p.arguments = ["-q", "-r", out.path, "."]
+        try p.run()
+        p.waitUntilExit()
+        XCTAssertEqual(p.terminationStatus, 0)
+        return out
+    }
+
+    func testWorkbookSheetsValuesDatesAndPercentages() throws {
+        let url = try makeWorkbook()
+        let d = try Document(fd: Darwin.open(url.path, O_RDONLY), name: "book.xlsx")
+        XCTAssertEqual(d.info.preview, "table")
+        let info = try XCTUnwrap(d.tableInfo())
+        XCTAssertEqual(info.sheets.map(\.name), ["Sales", "Notes & more"])
+        XCTAssertEqual(info.sheets[0].rows, 4)
+        XCTAssertEqual(info.sheets[0].columns, 5)
+        XCTAssertFalse(info.headerRow)
+        let rows = d.tableRows(sheet: 0, start: 0, count: 10)
+        XCTAssertEqual(rows[0], ["Region", "Rich text", "", "Inline"])
+        XCTAssertEqual(rows[1], ["North", "1234.5", "2023-03-15", "25%"])
+        XCTAssertEqual(rows[2], [], "a row missing from the file stays blank so numbering matches Excel")
+        XCTAssertEqual(rows[3], ["TRUE", "0.3", "2023-03-15 12:00", "42", "formula result"])
+        // A shared-string index that does not exist yields an empty cell, not a crash.
+        XCTAssertEqual(d.tableRows(sheet: 1, start: 0, count: 5), [["", "7"]])
+        XCTAssertEqual(d.tableRows(sheet: 9, start: 0, count: 5), [])
+        let hit = try XCTUnwrap(d.tableFind(sheet: 0, query: "inline", row: 0, column: 0, backwards: false))
+        XCTAssertEqual([hit.row, hit.column], [0, 3])
+    }
+
+    func testDateFormatDetection() {
+        XCTAssertTrue(Workbook.isDateFormat(id: 14, code: nil))
+        XCTAssertTrue(Workbook.isDateFormat(id: 164, code: "dd/mm/yyyy"))
+        XCTAssertTrue(Workbook.isDateFormat(id: 164, code: "h:mm AM/PM"))
+        XCTAssertFalse(Workbook.isDateFormat(id: 164, code: "[Red]#,##0.00"))
+        XCTAssertFalse(Workbook.isDateFormat(id: 164, code: "0.00\" days\""))
+        XCTAssertFalse(Workbook.isDateFormat(id: 0, code: "General"))
+        XCTAssertFalse(Workbook.isDateFormat(id: 2, code: nil))
+    }
+
+    func testZipBombIsBounded() throws {
+        // 300 MB of zeros compresses to a few hundred KB; extraction must refuse it.
+        let big = dir.appendingPathComponent("zeros.bin")
+        FileManager.default.createFile(atPath: big.path, contents: nil)
+        let h = try FileHandle(forWritingTo: big)
+        try h.truncate(atOffset: 300 << 20)
+        try h.close()
+        let out = dir.appendingPathComponent("bomb.zip")
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: "/usr/bin/zip")
+        p.currentDirectoryURL = dir
+        p.arguments = ["-q", out.path, "zeros.bin"]
+        try p.run()
+        p.waitUntilExit()
+        let f = try MappedFile(fd: Darwin.open(out.path, O_RDONLY))
+        let item = try XCTUnwrap(Zip.items(f).first)
+        XCTAssertEqual(item.size, 300 << 20)
+        XCTAssertNil(Zip.extract(f, item))
+        XCTAssertNotNil(Zip.extract(f, item, limit: 400 << 20).map { $0.count == 300 << 20 ? true : nil } ?? nil)
+    }
+
+    // MARK: JSON
+
+    func testJSONTree() throws {
+        let d = try doc("a.json", "\u{FEFF} {\"name\": \"A\\u00e9\\n\", \"n\": -1.5e3, \"ok\": true, \"none\": null, \"list\": [1, [], {\"deep\": false}], \"empty\": {}} \n")
+        XCTAssertEqual(d.info.preview, "json")
+        let root = try XCTUnwrap(d.jsonNodes(parent: -1, skip: 0, count: 10))
+        XCTAssertEqual(root.total, 1)
+        XCTAssertEqual(root.items[0].kind, 0)
+        XCTAssertEqual(root.items[0].count, 6)
+        let top = try XCTUnwrap(d.jsonNodes(parent: root.items[0].id, skip: 0, count: 10)).items
+        XCTAssertEqual(top.map(\.key), ["name", "n", "ok", "none", "list", "empty"])
+        XCTAssertEqual(top.map(\.kind), [2, 3, 4, 6, 1, 0])
+        XCTAssertEqual(top[0].value, "Aé\n")
+        XCTAssertEqual(top[1].value, "-1.5e3")
+        XCTAssertEqual(top[4].count, 3)
+        let list = try XCTUnwrap(d.jsonNodes(parent: top[4].id, skip: 1, count: 10))
+        XCTAssertEqual(list.total, 3)
+        XCTAssertEqual(list.items.map(\.kind), [1, 0])
+        XCTAssertNil(list.items[0].key)
+        let deep = try XCTUnwrap(d.jsonNodes(parent: list.items[1].id, skip: 0, count: 10)).items
+        XCTAssertEqual(deep.map(\.key), ["deep"])
+        XCTAssertEqual(deep[0].kind, 5)
+    }
+
+    func testJSONPagingOverALargeArray() throws {
+        let d = try doc("big.json", "[" + (0..<200_000).map(String.init).joined(separator: ",") + "]")
+        let root = try XCTUnwrap(d.jsonNodes(parent: -1, skip: 0, count: 1)).items[0]
+        XCTAssertEqual(root.count, 200_000)
+        let page = try XCTUnwrap(d.jsonNodes(parent: root.id, skip: 199_998, count: 50))
+        XCTAssertEqual(page.items.map(\.value), ["199998", "199999"])
+    }
+
+    func testInvalidAndHostileJSONIsRejectedSafely() throws {
+        for (i, bad) in ["{\"a\": }", "[1, 2", "{\"a\" 1}", "nul", "[1] trailing", "\"unterminated", "{\"a\":1,}", ""].enumerated() {
+            XCTAssertNil(try doc("bad\(i).json", bad).jsonNodes(parent: -1, skip: 0, count: 1), "should reject: \(bad)")
+        }
+        // Nesting far past the depth limit must fail cleanly rather than overflow the stack.
+        XCTAssertNil(try doc("deep.json", String(repeating: "[", count: 100_000) + String(repeating: "]", count: 100_000)).jsonNodes(parent: -1, skip: 0, count: 1))
+        // Asking for nodes that do not exist returns nothing.
+        let ok = try doc("ok.json", "[1]")
+        XCTAssertEqual(ok.jsonNodes(parent: 999, skip: 0, count: 5)?.items.count, 0)
+        XCTAssertEqual(ok.jsonNodes(parent: 0, skip: -3, count: 5)?.items.count, 0)
+    }
+}

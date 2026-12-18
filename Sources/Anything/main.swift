@@ -48,7 +48,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
 
-    func applicationSupportsSecureRestorableState(_ app: NSApplication) -> Bool { true }
+    func applicationSupportsSecureRestorableState(_ app: NSApplication) -> Bool { false }
 
     func open(_ urls: [URL]) {
         for url in urls {
@@ -210,6 +210,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     }
 }
 
+// Windows are never restored, so macOS must not hold launch behind its
+// "reopen windows after an unexpected quit?" prompt.
+UserDefaults.standard.register(defaults: ["ApplePersistenceIgnoreState": true, "NSQuitAlwaysKeepsWindows": false])
 let app = NSApplication.shared
 let delegate = AppDelegate()
 app.delegate = delegate

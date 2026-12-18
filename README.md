@@ -15,7 +15,10 @@ the renderer, and the app tells you so and carries on.
 | PDF                                    | Continuous pages, sharp at any zoom, with text selection, copy and search |
 | Markdown                               | Rendered as native text; images are never fetched |
 | HTML, SVG                              | Rendered with JavaScript off and all network loads blocked |
-| ZIP and ZIP containers (docx, xlsx, jar, apk, epub, ipa…) | Contents listing, nothing extracted |
+| CSV, TSV                               | Spreadsheet grid at any size, with cell selection, copy and search |
+| Excel (.xlsx)                          | Every sheet as a grid, showing stored values with dates and percentages formatted |
+| JSON                                   | Collapsible tree with typed colours; huge arrays load a page at a time |
+| ZIP and ZIP containers (docx, jar, apk, epub, ipa…) | Contents listing, nothing extracted |
 | Text, code, logs, JSON, CSV…           | Syntax highlighting for ~50 languages, line numbers, selection, copy, find |
 | Everything else                        | Identified by content, shown as hex               |
 
@@ -90,8 +93,8 @@ build/Anything.app/Contents/MacOS/Anything --selftest   # end-to-end, inside the
 
 ## Not yet
 
-Audio and video, Office document rendering, CSV tables, regex search, UTF-16
-text, folders, auto-update.
+Audio and video, Word and PowerPoint, charts and formulas in spreadsheets,
+resizable table columns, regex search, UTF-16 text, folders, auto-update.
 
 ## License
 

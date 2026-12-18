@@ -121,6 +121,33 @@ final class Session: NSObject, RendererXPC {
         work.async { reply(try? JSONEncoder().encode(d.archiveEntries())) }
     }
 
+    func tableInfo(_ doc: Int, reply: @escaping (Data?) -> Void) {
+        guard let d = self.doc(doc) else { return reply(nil) }
+        work.async { reply(d.tableInfo().flatMap { try? JSONEncoder().encode($0) }) }
+    }
+
+    func tableRows(_ doc: Int, sheet: Int, start: Int, count: Int, reply: @escaping (Data?) -> Void) {
+        guard let d = self.doc(doc) else { return reply(nil) }
+        work.async { reply(try? JSONEncoder().encode(d.tableRows(sheet: sheet, start: start, count: min(count, 20_000)))) }
+    }
+
+    func tableFind(_ doc: Int, sheet: Int, query: String, row: Int, column: Int, backwards: Bool,
+                   reply: @escaping (Int, Int) -> Void) {
+        guard let d = self.doc(doc) else { return reply(-1, 0) }
+        work.async {
+            let m = d.tableFind(sheet: sheet, query: query, row: row, column: column, backwards: backwards)
+            reply(m?.row ?? -1, m?.column ?? 0)
+        }
+    }
+
+    func jsonNodes(_ doc: Int, parent: Int, skip: Int, count: Int, reply: @escaping (Int, Data?) -> Void) {
+        guard let d = self.doc(doc) else { return reply(-1, nil) }
+        work.async {
+            guard let r = d.jsonNodes(parent: parent, skip: skip, count: count) else { return reply(-1, nil) }
+            reply(r.total, try? JSONEncoder().encode(r.items))
+        }
+    }
+
     func markdown(_ doc: Int, reply: @escaping (Data?) -> Void) {
         guard let d = self.doc(doc) else { return reply(nil) }
         work.async { reply(d.markdown().flatMap { try? JSONEncoder().encode($0) }) }

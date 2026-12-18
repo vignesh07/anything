@@ -26,6 +26,15 @@ public let rendererServiceName = "app.anything.Anything.Renderer"
     func pdfFind(_ doc: Int, query: String, page: Int, index: Int, backwards: Bool, reply: @escaping (Int, Int, Int) -> Void)
     /// reply: JSON-encoded [ArchiveEntry]
     func archive(_ doc: Int, reply: @escaping (Data?) -> Void)
+    /// reply: JSON-encoded TableInfo
+    func tableInfo(_ doc: Int, reply: @escaping (Data?) -> Void)
+    /// reply: JSON-encoded [[String]], one array of cells per row
+    func tableRows(_ doc: Int, sheet: Int, start: Int, count: Int, reply: @escaping (Data?) -> Void)
+    /// reply: (row or -1, column) of the next cell containing the query
+    func tableFind(_ doc: Int, sheet: Int, query: String, row: Int, column: Int, backwards: Bool,
+                   reply: @escaping (Int, Int) -> Void)
+    /// reply: (total children or -1 if the document is not valid JSON, JSON-encoded [JSONNode])
+    func jsonNodes(_ doc: Int, parent: Int, skip: Int, count: Int, reply: @escaping (Int, Data?) -> Void)
     /// reply: JSON-encoded [MDRun]
     func markdown(_ doc: Int, reply: @escaping (Data?) -> Void)
     func probeSandbox(reply: @escaping ([String: Bool]) -> Void)
@@ -40,7 +49,7 @@ public struct DocInfo: Codable {
     public var pixelHeight: Int?
     public var pageSizes: [[Double]]?
     public var note: String?
-    /// A richer view the text also has: "markdown", "html" or "svg".
+    /// A richer view the file also has: "markdown", "html", "svg", "table" or "json".
     public var preview: String?
 
     public init(size: Int64, kind: String, typeName: String) {
@@ -76,6 +85,51 @@ public struct MDRun: Codable {
     public var link: String?
 
     public init(text: String) { self.text = text }
+}
+
+public struct TableSheet: Codable {
+    public var name: String
+    public var rows: Int
+    public var columns: Int
+
+    public init(name: String, rows: Int, columns: Int) {
+        self.name = name
+        self.rows = rows
+        self.columns = columns
+    }
+}
+
+public struct TableInfo: Codable {
+    public var sheets: [TableSheet]
+    /// The first row holds column names (CSV) rather than data (spreadsheets).
+    public var headerRow: Bool
+    /// False while a large file is still being indexed; row counts will grow.
+    public var done: Bool
+    public var note: String?
+
+    public init(sheets: [TableSheet], headerRow: Bool, done: Bool, note: String? = nil) {
+        self.sheets = sheets
+        self.headerRow = headerRow
+        self.done = done
+        self.note = note
+    }
+}
+
+/// One value in a JSON document. `kind`: 0 object, 1 array, 2 string, 3 number, 4 true, 5 false, 6 null.
+public struct JSONNode: Codable {
+    public var id: Int
+    public var kind: Int
+    public var key: String?
+    public var value: String
+    public var count: Int
+
+    public init(id: Int, kind: Int, key: String?, value: String, count: Int) {
+        self.id = id
+        self.kind = kind
+        self.key = key
+        self.value = value
+        self.count = count
+    }
 }
 
 public struct ArchiveEntry: Codable {
