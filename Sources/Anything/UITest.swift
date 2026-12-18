@@ -176,6 +176,23 @@ enum UITest {
             }
             shut(mdDoc)
 
+            // --- Folder: lists contents, folders first
+            let folder = tmp.appendingPathComponent("ui-folder")
+            try? FileManager.default.removeItem(at: folder)
+            try? FileManager.default.createDirectory(at: folder.appendingPathComponent("zeta-dir"), withIntermediateDirectories: true)
+            try? Data("a".utf8).write(to: folder.appendingPathComponent("beta.txt"))
+            try? Data("b".utf8).write(to: folder.appendingPathComponent("alpha 10.txt"))
+            try? Data("c".utf8).write(to: folder.appendingPathComponent("alpha 9.txt"))
+            try? Data("h".utf8).write(to: folder.appendingPathComponent(".hidden"))
+            let folderDoc = open(folder)
+            if let f = content(folderDoc, FolderContentView.self) {
+                check("folder: lists items, folders first, numbers in natural order",
+                      wait { f.testNames == ["zeta-dir", "alpha 9.txt", "alpha 10.txt", "beta.txt"] }, "names=\(main { f.testNames })")
+            } else {
+                check("folder: view loads", false)
+            }
+            shut(folderDoc)
+
             // --- Media: decoded in the sandbox, shown as surfaces, controlled from here
             let soundURL = tmp.appendingPathComponent("ui.aiff")
             try? FileManager.default.removeItem(at: soundURL)

@@ -1105,3 +1105,34 @@ final class ConversionTests: XCTestCase {
         _ = try doc("cut.tar", whole.prefix(700)).archiveEntries()
     }
 }
+
+final class FontTests: XCTestCase {
+    func testFontOpensAsASpecimenSheet() throws {
+        let path = ["/System/Library/Fonts/Supplemental/Arial.ttf", "/System/Library/Fonts/Helvetica.ttc", "/System/Library/Fonts/Monaco.ttf"]
+            .first { FileManager.default.fileExists(atPath: $0) }
+        let d = try Document(fd: Darwin.open(try XCTUnwrap(path), O_RDONLY), name: (path! as NSString).lastPathComponent)
+        XCTAssertEqual(d.info.kind, "image")
+        XCTAssertTrue(d.info.typeName.hasSuffix("font"))
+        XCTAssertEqual(d.info.note?.hasSuffix("glyphs"), true)
+        let b = try XCTUnwrap(d.image(maxPixel: 800))
+        XCTAssertEqual(b.width, 800)
+        // The sheet is white paper with dark ink on it.
+        var dark = 0, light = 0
+        b.data.withUnsafeBytes { p in
+            for i in stride(from: 0, to: p.count, by: 4) {
+                if p[i] < 80 { dark += 1 } else if p[i] > 240 { light += 1 }
+            }
+        }
+        XCTAssertGreaterThan(dark, 2000)
+        XCTAssertGreaterThan(light, dark)
+    }
+
+    func testCorruptFontIsNotTreatedAsOne() throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("anything-\(UUID().uuidString).otf")
+        defer { try? FileManager.default.removeItem(at: url) }
+        try Data([0x4F, 0x54, 0x54, 0x4F] + (0..<3000).map { _ in UInt8.random(in: 0...255) }).write(to: url)
+        let d = try Document(fd: Darwin.open(url.path, O_RDONLY), name: "bad.otf")
+        XCTAssertEqual(d.info.kind, "binary")
+        XCTAssertNil(d.image(maxPixel: 100))
+    }
+}

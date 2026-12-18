@@ -1,4 +1,5 @@
 import CoreGraphics
+import CoreText
 import Foundation
 import ImageIO
 import Shared
@@ -60,5 +61,45 @@ enum Raster {
             .cropBox, rect: CGRect(origin: .zero, size: size), rotate: 0, preserveAspectRatio: true))
         ctx.drawPDFPage(page)
         return bitmap(ctx)
+    }
+
+    /// Draws a specimen sheet for a font file: its name, a large sample, the
+    /// alphabet, and a sentence at several sizes. Returns nil if CoreText cannot
+    /// read the data as a font.
+    static func fontSpecimen(_ data: CFData) -> (image: CGImage, note: String)? {
+        guard let descriptors = CTFontManagerCreateFontDescriptorsFromData(data) as? [CTFontDescriptor],
+              let first = descriptors.first else { return nil }
+        let base = CTFontCreateWithFontDescriptor(first, 48, nil)
+        let glyphs = CTFontGetGlyphCount(base)
+        guard glyphs > 0 else { return nil }
+        let width = 1600, height = 1180
+        guard let ctx = context(width, height) else { return nil }
+        ctx.setFillColor(CGColor(srgbRed: 1, green: 1, blue: 1, alpha: 1))
+        ctx.fill(CGRect(x: 0, y: 0, width: width, height: height))
+        let ink = CGColor(srgbRed: 0.09, green: 0.09, blue: 0.1, alpha: 1)
+        let faint = CGColor(srgbRed: 0.45, green: 0.45, blue: 0.48, alpha: 1)
+        let labelFont = CTFontCreateUIFontForLanguage(.system, 22, nil) ?? base
+        var y = CGFloat(height) - 70
+        func draw(_ text: String, _ font: CTFont, _ color: CGColor, advance: CGFloat) {
+            let line = CTLineCreateWithAttributedString(NSAttributedString(string: text, attributes: [
+                kCTFontAttributeName as NSAttributedString.Key: font,
+                kCTForegroundColorAttributeName as NSAttributedString.Key: color,
+            ]))
+            ctx.textPosition = CGPoint(x: 70, y: y)
+            CTLineDraw(line, ctx)
+            y -= advance
+        }
+        let name = (CTFontCopyFullName(base) as String?) ?? "Font"
+        let faces = descriptors.count > 1 ? "  ·  \(descriptors.count) faces in this file" : ""
+        draw("\(name)\(faces)", labelFont, faint, advance: 190)
+        draw("Aa Bb Cc", CTFontCreateCopyWithAttributes(base, 170, nil, nil), ink, advance: 120)
+        draw("ABCDEFGHIJKLMNOPQRSTUVWXYZ", CTFontCreateCopyWithAttributes(base, 56, nil, nil), ink, advance: 78)
+        draw("abcdefghijklmnopqrstuvwxyz", CTFontCreateCopyWithAttributes(base, 56, nil, nil), ink, advance: 78)
+        draw("0123456789  ! ? & @ # % ( ) { } [ ] / * + = — “ ”", CTFontCreateCopyWithAttributes(base, 50, nil, nil), ink, advance: 110)
+        for size in [64, 44, 30, 20] as [CGFloat] {
+            draw("Sphinx of black quartz, judge my vow.", CTFontCreateCopyWithAttributes(base, size, nil, nil), ink, advance: size * 1.55)
+        }
+        guard let image = ctx.makeImage() else { return nil }
+        return (image, "\(glyphs) glyphs")
     }
 }

@@ -11,7 +11,7 @@ import QuartzCore
 /// AVFoundation normally wants a file path, and the sandbox has none to give:
 /// all it holds is the mapped file. A resource loader serves byte ranges
 /// straight out of that mapping, with no copying.
-public final class MediaPlayer: NSObject, AVAssetResourceLoaderDelegate {
+public final class MediaPlayer: NSObject, AVAssetResourceLoaderDelegate, @unchecked Sendable {
     private let file: MappedFile
     private let contentType: String
     private let asset: AVURLAsset
@@ -84,15 +84,16 @@ public final class MediaPlayer: NSObject, AVAssetResourceLoaderDelegate {
 
     /// Reads the file's tracks. Calls back with false if AVFoundation cannot play it.
     public func load(_ done: @escaping (Bool) -> Void) {
-        asset.loadValuesAsynchronously(forKeys: ["playable", "duration", "tracks"]) { [self] in
-            var error: NSError?
-            guard asset.statusOfValue(forKey: "playable", error: &error) == .loaded, asset.isPlayable else { return done(false) }
-            let seconds = CMTimeGetSeconds(asset.duration)
+        Task { [self] in
+            // Any failure here means the system cannot play the file; the view says so.
+            guard let playable = try? await asset.load(.isPlayable), playable,
+                  let length = try? await asset.load(.duration) else { return done(false) }
+            let seconds = CMTimeGetSeconds(length)
+            let video = try? await asset.loadTracks(withMediaType: .video).first
+            let shape = try? await video?.load(.preferredTransform, .naturalSize)
             let item = AVPlayerItem(asset: asset)
             var size = CGSize.zero, turns = 0
-            if let track = asset.tracks(withMediaType: .video).first {
-                let t = track.preferredTransform
-                let natural = track.naturalSize
+            if let (t, natural) = shape {
                 let angle = atan2(Double(t.b), Double(t.a))
                 turns = ((Int((angle / (.pi / 2)).rounded()) % 4) + 4) % 4
                 size = turns % 2 == 1 ? CGSize(width: natural.height, height: natural.width) : natural
@@ -101,20 +102,18 @@ public final class MediaPlayer: NSObject, AVAssetResourceLoaderDelegate {
                     kCVPixelBufferIOSurfacePropertiesKey as String: [String: Any](),
                 ])
                 item.add(out)
-                lock.lock()
-                output = out
-                lock.unlock()
+                lock.withLock { output = out }
             }
             let player = AVPlayer(playerItem: item)
             player.actionAtItemEnd = .pause
-            lock.lock()
-            self.item = item
-            self.player = player
-            duration = seconds.isFinite ? max(0, seconds) : 0
-            width = Int(size.width.rounded())
-            height = Int(size.height.rounded())
-            rotation = turns
-            lock.unlock()
+            lock.withLock {
+                self.item = item
+                self.player = player
+                duration = seconds.isFinite ? max(0, seconds) : 0
+                width = Int(size.width.rounded())
+                height = Int(size.height.rounded())
+                rotation = turns
+            }
             endObserver = NotificationCenter.default.addObserver(
                 forName: .AVPlayerItemDidPlayToEndTime, object: item, queue: nil
             ) { [weak self] _ in

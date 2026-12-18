@@ -1,4 +1,5 @@
 import CoreGraphics
+import CoreText
 import Foundation
 import ImageIO
 import PDFKit
@@ -9,6 +10,8 @@ public final class Document {
     public let file: MappedFile
     public private(set) var info: DocInfo
     private var imageSource: CGImageSource?
+    /// A drawn sheet shown in place of a decoded image (a font's specimen).
+    private var sheet: CGImage?
     private var pdf: CGPDFDocument?
     private let pdfLock = NSLock()
     private var pdfKit: PDFDocument?
@@ -64,6 +67,15 @@ public final class Document {
             if embedded != nil { info.note = "Showing the preview saved inside the file" }
         }
         let source: CFData = embedded.map { $0 as CFData } ?? file.cfData
+
+        // Fonts are parsed here, in the sandbox, and shown as a specimen sheet.
+        if typeName.hasSuffix(" font"), file.size <= 256 << 20, let specimen = Raster.fontSpecimen(file.cfData) {
+            sheet = specimen.image
+            kind = "image"
+            info.pixelWidth = specimen.image.width
+            info.pixelHeight = specimen.image.height
+            info.note = specimen.note
+        } else
 
         if kind == "image" {
             if let src = CGImageSourceCreateWithData(source, nil), CGImageSourceGetCount(src) > 0,
@@ -180,6 +192,14 @@ public final class Document {
     }
 
     public func image(maxPixel: Int) -> Bitmap? {
+        if let sheet {
+            let scale = min(1, CGFloat(max(16, maxPixel)) / CGFloat(max(sheet.width, sheet.height)))
+            let w = max(1, Int(CGFloat(sheet.width) * scale)), h = max(1, Int(CGFloat(sheet.height) * scale))
+            guard let ctx = Raster.context(w, h) else { return nil }
+            ctx.interpolationQuality = .high
+            ctx.draw(sheet, in: CGRect(x: 0, y: 0, width: w, height: h))
+            return Raster.bitmap(ctx)
+        }
         guard let imageSource else { return nil }
         return Raster.image(imageSource, maxPixel: maxPixel)
     }

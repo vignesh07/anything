@@ -178,7 +178,12 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTo
             return showMessage("questionmark.folder", "File not found", url.path)
         }
         if isDirectory.boolValue {
-            return showMessage("folder", "Folders can’t be previewed yet", "Drop a file from inside it instead.")
+            // A folder is listed by the app; nothing in it is opened until asked for.
+            let status: (String) -> Void = { [weak self] in self?.statusLabel.stringValue = $0 }
+            install(FolderContentView(url: url, status: status))
+            window?.subtitle = "Folder"
+            for i in 0..<3 { modeControl.setEnabled(false, forSegment: i) }
+            return
         }
         let handle: FileHandle
         do {
