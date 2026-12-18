@@ -48,6 +48,7 @@ class RowsView: NSView {
     private func updateMetrics() {
         rowHeight = ceil(font.ascender - font.descender + font.leading) + rowPadding
         charWidth = ("0" as NSString).size(withAttributes: [.font: font]).width
+        metricsChanged()
         scroll(toTop: top)
     }
 
@@ -71,6 +72,9 @@ class RowsView: NSView {
         super.viewDidChangeEffectiveAppearance()
         needsDisplay = true
     }
+
+    /// Hook for subclasses that cache anything depending on the font.
+    func metricsChanged() {}
 
     /// Hook for subclasses to refresh their status text.
     func didScroll() {}

@@ -91,16 +91,24 @@ final class FolderContentView: NSView, NSTableViewDataSource, NSTableViewDelegat
     /// Narrows the listing to names containing `text`, ignoring case.
     func filter(_ text: String) {
         guard text != query else { return }
+        // Typing one more character can only narrow the result, so search what is already shown.
+        let narrowing = !query.isEmpty && text.hasPrefix(query)
         query = text
-        apply()
+        apply(from: narrowing ? entries : all)
     }
 
-    private func apply() {
+    private func apply(from source: [DirEntry]? = nil) {
         let selected = Set(table.selectedRowIndexes.filter { $0 < entries.count }.map { entries[$0].name })
-        entries = query.isEmpty ? all : all.filter { $0.name.range(of: query, options: [.caseInsensitive, .diacriticInsensitive]) != nil }
+        if query.isEmpty {
+            entries = all
+        } else {
+            entries = DirectoryScanner.filter(source ?? all, query: query)
+        }
         table.reloadData()
         // Keep the selection on the same files across a refresh.
-        table.selectRowIndexes(IndexSet(entries.indices.filter { selected.contains(entries[$0].name) }), byExtendingSelection: false)
+        if !selected.isEmpty {
+            table.selectRowIndexes(IndexSet(entries.indices.filter { selected.contains(entries[$0].name) }), byExtendingSelection: false)
+        }
         let more = total > all.count ? "  ·  showing the first \(grouped(all.count))" : ""
         let count = query.isEmpty ? "\(grouped(total)) \(total == 1 ? "item" : "items")" : "\(grouped(entries.count)) of \(grouped(total)) match “\(query)”"
         status("\(count)\(more)  ·  Double-click to open")
@@ -180,4 +188,5 @@ final class FolderContentView: NSView, NSTableViewDataSource, NSTableViewDelegat
 
     // Test support
     var testNames: [String] { entries.map(\.name) }
+    var testFolders: [String] { entries.filter(\.isFolder).map(\.name) }
 }

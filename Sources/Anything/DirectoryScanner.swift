@@ -1,6 +1,12 @@
 import AppKit
 import UniformTypeIdentifiers
 
+/// Every name in one folder, lower-cased, laid end to end in a single buffer. Sorting and
+/// filtering walk this one block of memory instead of chasing 100,000 separate allocations.
+final class NameSlab {
+    fileprivate(set) var bytes: [UInt8] = []
+}
+
 /// One entry of a folder. Only what a listing shows; nothing here opens the file.
 struct DirEntry {
     let name: String
@@ -10,8 +16,10 @@ struct DirEntry {
     let modified: Date?
     /// In the cloud and not on this Mac: opening it would start a download.
     let isCloudOnly: Bool
-    /// Lower-cased ASCII bytes for fast sorting, or empty if the name is not pure ASCII.
-    fileprivate let key: [UInt8]
+    /// Where this name's lower-cased ASCII bytes sit in the slab; length 0 if the name is not pure ASCII.
+    fileprivate let slab: NameSlab
+    fileprivate let keyStart: Int
+    fileprivate let keyLength: Int
 }
 
 /// Reads a folder with `getattrlistbulk`, which returns hundreds of entries per
@@ -19,11 +27,33 @@ struct DirEntry {
 /// 77 ms, against 574 ms for FileManager and 2.8 s once a localized "kind" is
 /// requested for every file up front.
 enum DirectoryScanner {
+    private static let packageLock = NSLock()
+    private static var packageCache: [String: Bool] = [:]
+
+    /// Whether a directory with this extension is a bundle the user sees as one item. The
+    /// system's type database knows every such kind; the list below covers the common ones
+    /// without asking it.
+    private static func isPackage(_ ext: String) -> Bool {
+        if ext.isEmpty { return false }
+        if packages.contains(ext) { return true }
+        packageLock.lock()
+        defer { packageLock.unlock() }
+        if let known = packageCache[ext] { return known }
+        let found = UTType(filenameExtension: ext).map { $0.conforms(to: .package) || $0.conforms(to: .bundle) } ?? false
+        packageCache[ext] = found
+        return found
+    }
+
     /// Directories with these extensions are single items to the user, not folders to open.
     private static let packages: Set<String> = [
         "app", "bundle", "framework", "plugin", "kext", "xcodeproj", "xcworkspace", "playground", "pages", "numbers",
         "key", "rtfd", "photoslibrary", "musiclibrary", "tvlibrary", "fcpbundle", "logicx", "band", "sparsebundle", "xcarchive",
+        "xpc", "appex", "prefpane", "workflow", "scptd", "pkg", "mpkg", "qlgenerator", "saver", "component", "dsym", "docset",
+        "action", "wdgt", "mdimporter", "driver", "dext", "systemextension", "xcframework", "lpdf", "imovielibrary",
     ]
+
+    /// Milliseconds the last scan spent reading and sorting; for the timing pass only.
+    static var lastTimings = (read: 0.0, sort: 0.0)
 
     static func scan(_ url: URL, limit: Int = 1_000_000) -> (entries: [DirEntry], total: Int) {
         let fd = open(url.path, O_RDONLY | O_DIRECTORY)
@@ -39,6 +69,8 @@ enum DirectoryScanner {
         defer { buffer.deallocate() }
         var out: [DirEntry] = []
         var total = 0
+        let began = Date()
+        let slab = NameSlab()
         while true {
             let count = getattrlistbulk(fd, &request, buffer, capacity, 0)
             if count <= 0 { break }
@@ -81,52 +113,109 @@ enum DirectoryScanner {
                 guard !name.isEmpty, !name.hasPrefix("."), flags & UInt32(UF_HIDDEN) == 0 else { continue }
                 total += 1
                 guard out.count < limit else { continue }
-                let isDirectory = type == 2
-                let ext = (name as NSString).pathExtension.lowercased()
-                var key: [UInt8] = []
-                key.reserveCapacity(name.utf8.count)
+                var isDirectory = type == 2
+                if type == 5 {
+                    // A symbolic link: it is a folder if what it points to is one.
+                    var target = stat()
+                    isDirectory = fstatat(fd, name, &target, 0) == 0 && (target.st_mode & S_IFMT) == S_IFDIR
+                }
+                // Only directories need their extension examined, and they are a small minority.
+                var isFolder = isDirectory
+                if isDirectory, let dot = name.lastIndex(of: ".") {
+                    isFolder = !isPackage(name[name.index(after: dot)...].lowercased())
+                }
+                let keyStart = slab.bytes.count
+                var ascii = true
                 for b in name.utf8 {
                     if b >= 0x80 {
-                        key = []
+                        ascii = false
                         break
                     }
-                    key.append(b >= 0x41 && b <= 0x5A ? b | 0x20 : b)
+                    slab.bytes.append(b >= 0x41 && b <= 0x5A ? b | 0x20 : b)
                 }
-                out.append(DirEntry(name: name, isFolder: isDirectory && !packages.contains(ext), size: bytes, modified: modified,
-                                    isCloudOnly: flags & UInt32(SF_DATALESS) != 0, key: key))
+                if !ascii { slab.bytes.removeSubrange(keyStart...) }
+                out.append(DirEntry(name: name, isFolder: isFolder, size: bytes, modified: modified,
+                                    isCloudOnly: flags & UInt32(SF_DATALESS) != 0, slab: slab,
+                                    keyStart: keyStart, keyLength: slab.bytes.count - keyStart))
             }
         }
-        out.sort { $0.isFolder != $1.isFolder ? $0.isFolder : less($0, $1) }
+        let readDone = Date()
+        // Sort small indices against the slab, then place the entries once.
+        // The comparator sees only three small numbers per entry, not the entries themselves:
+        // copying an entry means touching its string's reference count, 1.7 million times over.
+        let starts = out.map { Int32($0.keyStart) }, lengths = out.map { Int32($0.keyLength) }, folders = out.map(\.isFolder)
+        var order = Array(Int32(0)..<Int32(out.count))
+        slab.bytes.withUnsafeBufferPointer { keys in
+            order.sort { i, j in
+                let a = Int(i), b = Int(j)
+                if folders[a] != folders[b] { return folders[a] }
+                if lengths[a] == 0 || lengths[b] == 0 { return out[a].name.localizedStandardCompare(out[b].name) == .orderedAscending }
+                return less(Int(starts[a]), Int(lengths[a]), Int(starts[b]), Int(lengths[b]), keys)
+            }
+        }
+        out = order.map { out[Int($0)] }
+        lastTimings = (readDone.timeIntervalSince(began) * 1000, Date().timeIntervalSince(readDone) * 1000)
         return (out, total)
     }
 
     /// Finder-style ordering: case-insensitive, with runs of digits compared as numbers.
     /// Plain ASCII names take a fast path; anything else defers to the system's comparator.
-    private static func less(_ a: DirEntry, _ b: DirEntry) -> Bool {
-        if a.key.isEmpty || b.key.isEmpty { return a.name.localizedStandardCompare(b.name) == .orderedAscending }
-        let x = a.key, y = b.key
-        var i = 0, j = 0
-        func digit(_ c: UInt8) -> Bool { c >= 0x30 && c <= 0x39 }
-        while i < x.count, j < y.count {
-            if digit(x[i]), digit(y[j]) {
-                while i < x.count, x[i] == 0x30 { i += 1 }
-                while j < y.count, y[j] == 0x30 { j += 1 }
+    @inline(__always)
+    private static func less(_ aStart: Int, _ aLength: Int, _ bStart: Int, _ bLength: Int, _ keys: UnsafeBufferPointer<UInt8>) -> Bool {
+        var i = aStart, j = bStart
+        let iEnd = i + aLength, jEnd = j + bLength
+        @inline(__always) func digit(_ c: UInt8) -> Bool { c >= 0x30 && c <= 0x39 }
+        while i < iEnd, j < jEnd {
+            if digit(keys[i]), digit(keys[j]) {
+                while i < iEnd, keys[i] == 0x30 { i += 1 }
+                while j < jEnd, keys[j] == 0x30 { j += 1 }
                 var ie = i, je = j
-                while ie < x.count, digit(x[ie]) { ie += 1 }
-                while je < y.count, digit(y[je]) { je += 1 }
+                while ie < iEnd, digit(keys[ie]) { ie += 1 }
+                while je < jEnd, digit(keys[je]) { je += 1 }
                 if ie - i != je - j { return ie - i < je - j }
                 while i < ie {
-                    if x[i] != y[j] { return x[i] < y[j] }
+                    if keys[i] != keys[j] { return keys[i] < keys[j] }
                     i += 1
                     j += 1
                 }
             } else {
-                if x[i] != y[j] { return x[i] < y[j] }
+                if keys[i] != keys[j] { return keys[i] < keys[j] }
                 i += 1
                 j += 1
             }
         }
-        return x.count - i < y.count - j
+        return iEnd - i < jEnd - j
+    }
+
+    /// The entries whose names contain `query`, ignoring case. Plain ASCII queries are matched
+    /// as bytes against the slab; anything else falls back to the system's comparison.
+    static func filter(_ entries: [DirEntry], query: String) -> [DirEntry] {
+        guard let slab = entries.first?.slab else { return [] }
+        let ascii = query.utf8.allSatisfy { $0 < 0x80 }
+        let needle = ascii ? query.utf8.map { $0 >= 0x41 && $0 <= 0x5A ? $0 | 0x20 : $0 } : []
+        let n = needle.count
+        func slow(_ e: DirEntry) -> Bool { e.name.range(of: query, options: [.caseInsensitive, .diacriticInsensitive]) != nil }
+        guard n > 0 else { return entries.filter(slow) }
+        return slab.bytes.withUnsafeBufferPointer { keys in
+            needle.withUnsafeBufferPointer { want in
+                entries.filter { e in
+                    if e.keyLength == 0 { return slow(e) }
+                    guard e.keyLength >= n else { return false }
+                    var i = e.keyStart
+                    let last = e.keyStart + e.keyLength - n
+                    let first = want[0]
+                    while i <= last {
+                        if keys[i] == first {
+                            var k = 1
+                            while k < n, keys[i + k] == want[k] { k += 1 }
+                            if k == n { return true }
+                        }
+                        i += 1
+                    }
+                    return false
+                }
+            }
+        }
     }
 
     private static var kinds: [String: String] = [:]

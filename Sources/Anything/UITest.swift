@@ -211,6 +211,90 @@ enum UITest {
             }
             shut(mdDoc)
 
+            // --- Folder kinds: a link to a folder is a folder; a bundle is one item, whatever its extension
+            let kinds = tmp.appendingPathComponent("ui-kinds")
+            try? FileManager.default.removeItem(at: kinds)
+            try? FileManager.default.createDirectory(at: kinds.appendingPathComponent("real-dir"), withIntermediateDirectories: true)
+            try? FileManager.default.createDirectory(at: kinds.appendingPathComponent("Helper.xpc"), withIntermediateDirectories: true)
+            try? FileManager.default.createDirectory(at: kinds.appendingPathComponent("My.app"), withIntermediateDirectories: true)
+            try? FileManager.default.createDirectory(at: kinds.appendingPathComponent("v1.2-notes"), withIntermediateDirectories: true)
+            try? FileManager.default.createSymbolicLink(at: kinds.appendingPathComponent("link-to-dir"), withDestinationURL: kinds.appendingPathComponent("real-dir"))
+            try? Data("x".utf8).write(to: kinds.appendingPathComponent("file.txt"))
+            try? FileManager.default.createSymbolicLink(at: kinds.appendingPathComponent("link-to-file"), withDestinationURL: kinds.appendingPathComponent("file.txt"))
+            let kindsDoc = open(kinds)
+            if let k = content(kindsDoc, FolderContentView.self) {
+                check("folder: symlinked folders and dotted folder names are folders; bundles are single items",
+                      wait { k.testFolders == ["link-to-dir", "real-dir", "v1.2-notes"] && k.testNames.count == 7 },
+                      "folders=\(main { k.testFolders }) all=\(main { k.testNames })")
+            } else {
+                check("folder kinds: view loads", false)
+            }
+            shut(kindsDoc)
+
+            // --- Timings, on request: `--uitest-perf`
+            if CommandLine.arguments.contains("--uitest-perf") {
+                let big = tmp.appendingPathComponent("ui-100k")
+                if ((try? FileManager.default.contentsOfDirectory(atPath: big.path))?.count ?? 0) < 100_000 {
+                    try? FileManager.default.removeItem(at: big)
+                    try? FileManager.default.createDirectory(at: big, withIntermediateDirectories: true)
+                    let exts = ["txt", "png", "pdf", "swift", "json", "log", "csv", "md", "jpg", "zip"]
+                    for i in 0..<100_000 { FileManager.default.createFile(atPath: big.appendingPathComponent("Report \((i * 7919) % 99_991) draft-\(i).\(exts[i % 10])").path, contents: nil) }
+                }
+                func timed(_ body: () -> Void) -> Double {
+                    var best = Double.infinity
+                    for _ in 0..<5 {
+                        let t = Date()
+                        body()
+                        best = min(best, Date().timeIntervalSince(t) * 1000)
+                    }
+                    return best
+                }
+                var count = 0
+                let scan = timed { count = DirectoryScanner.scan(big).entries.count }
+                print(String(format: "PERF  read and sort a folder of %d files: %.0f ms (last run: read %.0f ms, sort %.0f ms)", count, scan,
+                             DirectoryScanner.lastTimings.read, DirectoryScanner.lastTimings.sort))
+                let bigDoc = open(big)
+                if let f = content(bigDoc, FolderContentView.self), wait(seconds: 20, { f.testNames.count == 100_000 }) {
+                    for (label, steps) in [("typing \"draft-12\" one key at a time", ["d", "dr", "dra", "draf", "draft", "draft-", "draft-1", "draft-12"]),
+                                           ("a fresh 4-letter filter", ["", "json"]), ("a non-ASCII filter", ["", "é"])] {
+                        var worst = 0.0
+                        main { f.filter("") }
+                        for step in steps {
+                            let t = Date()
+                            main { f.filter(step) }
+                            worst = max(worst, Date().timeIntervalSince(t) * 1000)
+                        }
+                        print(String(format: "PERF  filter 100,000 names, %@: slowest keystroke %.1f ms", label, worst))
+                    }
+                }
+                shut(bigDoc)
+                // One frame of text: is redrawing every visible row each scroll tick affordable?
+                var source = ""
+                for i in 0..<4000 { source += "    let value\(i) = compute(input: \"row \(i)\", scale: \(i).5) // note \(i)\n" }
+                let codeDoc = open(file("perf.swift", source))
+                if let v = content(codeDoc, TextRowsView.self), wait({ v.testReady }) {
+                    main {
+                        codeDoc.window?.setContentSize(NSSize(width: 1400, height: 1000))
+                        v.layoutSubtreeIfNeeded()
+                    }
+                    usleep(300_000)
+                    let rows = main { v.visibleRows }
+                    // Scroll a row at a time, as a slow fling does, redrawing fully each step.
+                    var total = 0.0
+                    let frames = 200
+                    for step in 0..<frames {
+                        main {
+                            v.scroll(toTop: Double(step) * 0.5)
+                            let t = Date()
+                            v.display()
+                            total += Date().timeIntervalSince(t) * 1000
+                        }
+                    }
+                    print(String(format: "PERF  draw one frame of highlighted code (%d rows, 1400 x 1000): %.2f ms average over %d frames; a 120 Hz frame is 8.3 ms", rows, total / Double(frames), frames))
+                }
+                shut(codeDoc)
+            }
+
             // --- Tabs: files opened through the app join one window; reopening one does not duplicate it
             let tabA = file("tab-a.txt", "first\n"), tabB = file("tab-b.txt", "second\n")
             main { (NSApp.delegate as? AppDelegate)?.open([tabA, tabB]) }
@@ -279,11 +363,18 @@ enum UITest {
                     // Switch files at the worst moment: after an open request has left for the renderer
                     // and before its reply. The renderer opens that file; it must be told to close it.
                     main {
+                        // Nothing may be answered from the window's recent-documents cache here:
+                        // the point is a real request that goes stale in flight.
+                        folderDoc.testDropKept()
                         folderDoc.testAfterSend = { tree.testSelect(named: "beta.txt") }
                         tree.testSelect(named: "alpha 9.txt")
                     }
                     _ = wait { folderDoc.url.lastPathComponent == "beta.txt" && folderDoc.testContent is TextRowsView }
                     usleep(600_000)
+                    check("browser: a few recent files are kept open for instant return, never more than three",
+                          main { folderDoc.testKeptCount } <= 3)
+                    main { folderDoc.testDropKept() }
+                    usleep(300_000)
                     var held = -1
                     let asked = DispatchSemaphore(value: 0)
                     main { Renderer.shared.proxy.openCount { held = $0; asked.signal() } }
@@ -336,6 +427,14 @@ enum UITest {
                 main { zipDoc.goBack(nil) }
                 _ = content(zipDoc, ArchiveContentView.self)
                 usleep(500_000)
+                // Going back into the nested archive reuses what is already open in the renderer.
+                var before = -1
+                let first = DispatchSemaphore(value: 0)
+                main { Renderer.shared.proxy.openCount { before = $0; first.signal() } }
+                _ = first.wait(timeout: .now() + 5)
+                check("archive: the archive stays open while browsing inside it", before > 1, "renderer holds \(before)")
+                main { zipDoc.testDropKept() }
+                usleep(300_000)
                 var open = -1
                 let counted = DispatchSemaphore(value: 0)
                 main { Renderer.shared.proxy.openCount { open = $0; counted.signal() } }

@@ -83,11 +83,21 @@ Launch to first content, timed inside Anything itself, is 340–510 ms for a
 12 KB source file and for the 4.29 GB log alike; most of that is macOS starting
 any app.
 
+**Drawing text**
+
+| One frame of highlighted code, 45 rows at 1400 × 1000 | Time |
+| --- | --- |
+| Laying out every visible row each frame | 11.4 ms |
+| Lines laid out once and cached | 0.7 ms |
+
+A 120 Hz display allows 8.3 ms per frame.
+
 **Folders**
 
 | Reading a folder of 100,000 files | Time |
 | --- | --- |
-| Anything (`getattrlistbulk`) | 77 ms |
+| Anything, read and sorted (`getattrlistbulk`, measured inside the app) | 121 ms (86 ms reading, 34 ms sorting) |
+| Reading alone, standalone prototype | 77 ms |
 | `FileManager` with sizes and dates | 574 ms |
 | `FileManager` plus a localized kind per file | 2,790 ms |
 

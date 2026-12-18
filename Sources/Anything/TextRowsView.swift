@@ -59,6 +59,10 @@ final class TextRowsView: RowsView, Findable, NSMenuItemValidation {
     private var notice: String?
     /// A match in rows the app has not been told about yet; shown once it has.
     private var pendingReveal: Int?
+    /// Laid-out lines by row. Laying a line out costs far more than drawing it, and a scroll
+    /// redraws the same rows many times, so each is laid out once and kept until it changes.
+    private var laidOut: [Int: CTLine] = [:]
+    private var laidOutNumbers: [Int: CTLine] = [:]
     private let pad: CGFloat = 10
 
     init(doc: Int, fileSize: Int64, status: @escaping (String) -> Void) {
@@ -84,6 +88,7 @@ final class TextRowsView: RowsView, Findable, NSMenuItemValidation {
                 if rows != self.rowCount {
                     // Chunks fetched while indexing may be short; refetch those.
                     self.chunks = self.chunks.filter { $0.value.rows.count == Self.chunkRows }
+                    self.forgetLayout()
                 }
                 self.lineCount = lines
                 self.indexed = bytes
@@ -121,6 +126,7 @@ final class TextRowsView: RowsView, Findable, NSMenuItemValidation {
                 self.pending.remove(c)
                 guard rows.count == lines.count, !rows.isEmpty else { return }
                 self.chunks[c] = Chunk(rows: rows, lines: lines, spans: Self.unpack(spans, rows: rows))
+                self.forgetLayout()
                 if self.chunks.count > 64 {
                     let here = Int(self.top) / Self.chunkRows
                     let far = self.chunks.keys.sorted { abs($0 - here) > abs($1 - here) }.prefix(24)
@@ -189,6 +195,10 @@ final class TextRowsView: RowsView, Findable, NSMenuItemValidation {
         bounds.fill()
         let textX = gutter + pad - xOffset
         let attrs: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: NSColor.labelColor]
+        // The view is flipped, so text needs its own flip to stand upright.
+        let context = NSGraphicsContext.current?.cgContext
+        context?.textMatrix = CGAffineTransform(scaleX: 1, y: -1)
+        let baseline = ceil(font.ascender)
         let sel = selection
         var numbers: [(Int, CGFloat)] = []
 
@@ -202,17 +212,26 @@ final class TextRowsView: RowsView, Findable, NSMenuItemValidation {
                 NSColor.selectedTextBackgroundColor.setFill()
                 NSRect(x: textX + x0, y: y, width: max(x1 - x0, 0), height: rowHeight).fill()
             }
-            let styled = NSMutableAttributedString(string: shown, attributes: attrs)
-            if let spans = chunks[r / Self.chunkRows]?.spans[safe: r % Self.chunkRows], !spans.isEmpty {
-                let hasTabs = shown.utf16.count != text.utf16.count
-                for (at, length, token) in spans {
-                    guard let color = Theme.color(token) else { continue }
-                    let lo = hasTabs ? displayIndex(text, at) : at
-                    let hi = hasTabs ? displayIndex(text, at + length) : at + length
-                    styled.addAttribute(.foregroundColor, value: color, range: NSRange(location: lo, length: hi - lo))
+            let laid: CTLine
+            if let cached = laidOut[r] {
+                laid = cached
+            } else {
+                let styled = NSMutableAttributedString(string: shown, attributes: attrs)
+                if let spans = chunks[r / Self.chunkRows]?.spans[safe: r % Self.chunkRows], !spans.isEmpty {
+                    let hasTabs = shown.utf16.count != text.utf16.count
+                    for (at, length, token) in spans {
+                        guard let color = Theme.color(token) else { continue }
+                        let lo = hasTabs ? displayIndex(text, at) : at
+                        let hi = hasTabs ? displayIndex(text, at + length) : at + length
+                        styled.addAttribute(.foregroundColor, value: color, range: NSRange(location: lo, length: hi - lo))
+                    }
                 }
+                laid = CTLineCreateWithAttributedString(styled)
+                if laidOut.count > 3000 { laidOut.removeAll(keepingCapacity: true) }
+                laidOut[r] = laid
             }
-            styled.draw(at: NSPoint(x: textX, y: y + 1))
+            context?.textPosition = CGPoint(x: textX, y: y + 1 + baseline)
+            if let context { CTLineDraw(laid, context) }
             if lineNumber > 0 { numbers.append((lineNumber, y)) }
         }
         contentWidth = gutter + pad * 2 + CGFloat(maxColumns) * charWidth
@@ -226,11 +245,34 @@ final class TextRowsView: RowsView, Findable, NSMenuItemValidation {
             .font: NSFont.monospacedDigitSystemFont(ofSize: font.pointSize - 1, weight: .regular),
             .foregroundColor: NSColor.tertiaryLabelColor,
         ]
+        let numberBaseline = ceil(font.ascender)
         for (n, y) in numbers {
-            let s = NSAttributedString(string: String(n), attributes: numberAttrs)
-            s.draw(at: NSPoint(x: gutter - pad - s.size().width, y: y + 1.5))
+            let laid: CTLine
+            if let cached = laidOutNumbers[n] {
+                laid = cached
+            } else {
+                laid = CTLineCreateWithAttributedString(NSAttributedString(string: String(n), attributes: numberAttrs))
+                if laidOutNumbers.count > 3000 { laidOutNumbers.removeAll(keepingCapacity: true) }
+                laidOutNumbers[n] = laid
+            }
+            let width = CGFloat(CTLineGetTypographicBounds(laid, nil, nil, nil))
+            context?.textPosition = CGPoint(x: gutter - pad - width, y: y + 1.5 + numberBaseline)
+            if let context { CTLineDraw(laid, context) }
         }
     }
+
+    /// Colours are resolved when a line is laid out, so a change of text, font or appearance starts over.
+    private func forgetLayout() {
+        laidOut.removeAll(keepingCapacity: true)
+        laidOutNumbers.removeAll(keepingCapacity: true)
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        forgetLayout()
+        super.viewDidChangeEffectiveAppearance()
+    }
+
+    override func metricsChanged() { forgetLayout() }
 
     // MARK: Selection
 
@@ -311,6 +353,7 @@ final class TextRowsView: RowsView, Findable, NSMenuItemValidation {
     // MARK: Test support
 
     var testReady: Bool { rowCount > 0 && chunks[0] != nil }
+    var testLoadedThrough: Int { (chunks.keys.max() ?? -1) * Self.chunkRows }
 
     /// A point inside the given character cell, for synthesised mouse events.
     func testPoint(row: Int, col: Int) -> NSPoint {
