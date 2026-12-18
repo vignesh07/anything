@@ -1,31 +1,38 @@
 import Foundation
 import Shared
 
-/// Lists a tar archive by walking its 512-byte headers. Nothing is extracted.
+/// Reads a tar archive by walking its 512-byte headers.
 enum Tar {
-    static func entries(_ f: MappedFile) -> [ArchiveEntry] {
+    struct Member {
+        let name: String
+        let size: Int
+        let offset: Int
+        let isDirectory: Bool
+        let modified: TimeInterval
+    }
+
+    static func members(_ f: MappedFile) -> [Member] {
         func field(_ at: Int, _ length: Int) -> String {
-            guard at + length <= f.size else { return "" }
+            guard at >= 0, at + length <= f.size else { return "" }
             let bytes = UnsafeBufferPointer(start: f.base + at, count: length)
             return String(decoding: bytes.prefix { $0 != 0 }, as: UTF8.self)
         }
-        var out: [ArchiveEntry] = []
+        var out: [Member] = []
         var p = 0
         var longName: String?
         while p + 512 <= f.size, out.count < Zip.maxEntries {
             let name = field(p, 100)
             if name.isEmpty { break }
             let size = Int(field(p + 124, 12).trimmingCharacters(in: .whitespaces), radix: 8) ?? 0
-            guard size >= 0, size <= f.size else { break }
-            let type = f.base[p + 156]
             let data = p + 512
+            guard size >= 0, size <= f.size - data else { break }
+            let type = f.base[p + 156]
             if type == 0x4C {
                 // GNU long name: the real name is this entry's contents.
                 longName = field(data, min(size, 4096))
             } else if type == 0x78 {
                 // pax extended header: "LENGTH key=value\n" records; `path` carries a long name.
-                let text = field(data, min(size, 65536))
-                for record in text.split(separator: "\n") {
+                for record in field(data, min(size, 65536)).split(separator: "\n") {
                     if let space = record.firstIndex(of: " "), record[record.index(after: space)...].hasPrefix("path=") {
                         longName = String(record[record.index(after: space)...].dropFirst(5))
                     }
@@ -34,16 +41,22 @@ enum Tar {
                 let prefix = field(p + 345, 155)
                 let full = longName ?? (prefix.isEmpty ? name : prefix + "/" + name)
                 longName = nil
-                let seconds = TimeInterval(Int(field(p + 136, 12).trimmingCharacters(in: .whitespaces), radix: 8) ?? 0)
-                let formatter = DateFormatter()
-                formatter.dateFormat = "yyyy-MM-dd HH:mm"
-                out.append(ArchiveEntry(name: full, size: Int64(size), compressedSize: Int64(size),
-                                        modified: formatter.string(from: Date(timeIntervalSince1970: seconds)),
-                                        isDirectory: type == 0x35 || full.hasSuffix("/")))
+                out.append(Member(name: full, size: size, offset: data, isDirectory: type == 0x35 || full.hasSuffix("/"),
+                                  modified: TimeInterval(Int(field(p + 136, 12).trimmingCharacters(in: .whitespaces), radix: 8) ?? 0)))
             }
             p = data + (size + 511) / 512 * 512
         }
         return out
+    }
+
+    /// Lists the archive. Nothing is extracted.
+    static func entries(_ f: MappedFile) -> [ArchiveEntry] {
+        let formatter = DateFormatter()
+        formatter.dateFormat = "yyyy-MM-dd HH:mm"
+        return members(f).map {
+            ArchiveEntry(name: $0.name, size: Int64($0.size), compressedSize: Int64($0.size),
+                         modified: formatter.string(from: Date(timeIntervalSince1970: $0.modified)), isDirectory: $0.isDirectory)
+        }
     }
 }
 

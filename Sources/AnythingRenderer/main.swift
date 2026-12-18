@@ -43,6 +43,23 @@ final class Session: NSObject, RendererXPC {
         }
     }
 
+    func openMember(_ doc: Int, name: String, reply: @escaping (Int, Data?, String?) -> Void) {
+        guard let parent = self.doc(doc) else { return reply(0, nil, "The archive is no longer open") }
+        work.async { [self] in
+            do {
+                let d = try parent.member(name)
+                lock.lock()
+                let id = nextID
+                nextID += 1
+                docs[id] = d
+                lock.unlock()
+                reply(id, try? JSONEncoder().encode(d.info), nil)
+            } catch {
+                reply(0, nil, "\(error)")
+            }
+        }
+    }
+
     func close(_ doc: Int) {
         lock.lock()
         let d = docs.removeValue(forKey: doc)

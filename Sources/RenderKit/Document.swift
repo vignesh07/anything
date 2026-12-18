@@ -38,8 +38,12 @@ public final class Document {
     static let statefulHighlightLimit = 128 << 20
 
     /// Takes ownership of `fd`.
-    public init(fd: Int32, name: String) throws {
-        let file = try MappedFile(fd: fd)
+    public convenience init(fd: Int32, name: String) throws {
+        self.init(file: try MappedFile(fd: fd), name: name)
+    }
+
+    /// A document over bytes already in hand: a mapped file, or a member lifted out of an archive.
+    init(file: MappedFile, name: String) {
         self.file = file
         self.name = name
         textSource = file
@@ -276,6 +280,42 @@ public final class Document {
             from = backwards ? Int.max : 0
         }
         return nil
+    }
+
+    // MARK: Inside archives
+
+    /// The most one archive member may expand to. It bounds memory, and it is what stops a zip bomb.
+    public static let memberLimit = 256 << 20
+
+    public enum MemberError: Error, CustomStringConvertible {
+        case notFound, tooLarge(Int), unreadable
+
+        public var description: String {
+            switch self {
+            case .notFound: return "That item is not in the archive"
+            case .tooLarge(let size): return "This item expands to \(size / (1 << 20)) MB, more than can be previewed from inside an archive"
+            case .unreadable: return "This item is encrypted or uses a compression method that cannot be read"
+            }
+        }
+    }
+
+    /// Opens a file that lives inside this archive, entirely in memory. Nothing is written to
+    /// disk, and the member is treated exactly like any other untrusted file, including being
+    /// an archive itself.
+    public func member(_ name: String) throws -> Document {
+        guard info.kind == "archive" else { throw MemberError.notFound }
+        let data: Data
+        if info.typeName == "tar archive" {
+            guard let m = Tar.members(file).first(where: { $0.name == name && !$0.isDirectory }) else { throw MemberError.notFound }
+            guard m.size <= Self.memberLimit else { throw MemberError.tooLarge(m.size) }
+            data = file.data(offset: m.offset, count: m.size)
+        } else {
+            guard let item = Zip.items(file).first(where: { $0.name == name && !$0.name.hasSuffix("/") }) else { throw MemberError.notFound }
+            guard item.size <= Self.memberLimit else { throw MemberError.tooLarge(item.size) }
+            guard let extracted = Zip.extract(file, item, limit: Self.memberLimit) else { throw MemberError.unreadable }
+            data = extracted
+        }
+        return Document(file: MappedFile(copying: data), name: (name as NSString).lastPathComponent)
     }
 
     // MARK: Tables

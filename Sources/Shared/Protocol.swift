@@ -9,6 +9,8 @@ public let rendererServiceName = "app.anything.Anything.Renderer"
 @objc public protocol RendererXPC {
     /// reply: (document id or 0, JSON-encoded DocInfo, error message)
     func open(_ file: FileHandle, name: String, reply: @escaping (Int, Data?, String?) -> Void)
+    /// Opens a file stored inside an open archive, in memory. Replies like `open`.
+    func openMember(_ doc: Int, name: String, reply: @escaping (Int, Data?, String?) -> Void)
     func close(_ doc: Int)
     func bytes(_ doc: Int, offset: Int64, count: Int, reply: @escaping (Data?) -> Void)
     /// reply: (rows indexed, lines seen, bytes indexed, finished)

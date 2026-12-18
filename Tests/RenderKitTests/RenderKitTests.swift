@@ -1136,3 +1136,82 @@ final class FontTests: XCTestCase {
         XCTAssertNil(d.image(maxPixel: 100))
     }
 }
+
+final class ArchiveMemberTests: XCTestCase {
+    var dir: URL!
+
+    override func setUpWithError() throws {
+        dir = FileManager.default.temporaryDirectory.appendingPathComponent("anything-am-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir.appendingPathComponent("src/docs"), withIntermediateDirectories: true)
+        try Data("# Title\n\nhello from inside\n".utf8).write(to: dir.appendingPathComponent("src/docs/readme.md"))
+        try Data("a,b\n1,2\n".utf8).write(to: dir.appendingPathComponent("src/data.csv"))
+        try Data(repeating: 0x41, count: 200_000).write(to: dir.appendingPathComponent("src/big.txt"))
+    }
+
+    override func tearDownWithError() throws { try? FileManager.default.removeItem(at: dir) }
+
+    func run(_ tool: String, _ args: [String]) throws {
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: tool)
+        p.currentDirectoryURL = dir
+        p.arguments = args
+        try p.run()
+        p.waitUntilExit()
+        XCTAssertEqual(p.terminationStatus, 0)
+    }
+
+    func open(_ name: String) throws -> Document {
+        try Document(fd: Darwin.open(dir.appendingPathComponent(name).path, O_RDONLY), name: name)
+    }
+
+    func text(_ d: Document) -> [String] {
+        let t = d.text
+        while !t.status().done { usleep(1000) }
+        return t.rows(start: 0, count: 10).rows
+    }
+
+    func testMembersOfZipAndTarOpenLikeFiles() throws {
+        try run("/usr/bin/zip", ["-q", "-r", "a.zip", "src"])
+        try run("/usr/bin/tar", ["-cf", "a.tar", "src"])
+        for archive in ["a.zip", "a.tar"] {
+            let d = try open(archive)
+            let readme = try d.member("src/docs/readme.md")
+            XCTAssertEqual(readme.info.preview, "markdown", archive)
+            XCTAssertEqual(text(readme), ["# Title", "", "hello from inside"], archive)
+            let csv = try d.member("src/data.csv")
+            XCTAssertEqual(csv.info.preview, "table", archive)
+            // A compressed member comes back whole and exact.
+            let big = try d.member("src/big.txt")
+            XCTAssertEqual(big.file.size, 200_000, archive)
+            XCTAssertEqual(big.file.data(offset: 199_990, count: 10), Data(repeating: 0x41, count: 10), archive)
+            XCTAssertThrowsError(try d.member("src/missing.txt"), archive)
+            XCTAssertThrowsError(try d.member("src/docs"), "a folder is not a file")
+            XCTAssertThrowsError(try d.member("../../etc/passwd"), "names are looked up in the archive, never on disk")
+            XCTAssertThrowsError(try readme.member("anything"), "a text file has no members")
+        }
+    }
+
+    func testArchivesNestWithoutTouchingDisk() throws {
+        try run("/usr/bin/zip", ["-q", "-r", "inner.zip", "src/docs"])
+        try run("/usr/bin/tar", ["-cf", "mid.tar", "inner.zip", "src/data.csv"])
+        try run("/usr/bin/zip", ["-q", "outer.zip", "mid.tar"])
+        let mid = try open("outer.zip").member("mid.tar")
+        XCTAssertEqual(mid.info.kind, "archive")
+        XCTAssertEqual(mid.archiveEntries().map(\.name).sorted(), ["inner.zip", "src/data.csv"])
+        let inner = try mid.member("inner.zip")
+        XCTAssertEqual(inner.info.kind, "archive")
+        XCTAssertEqual(text(try inner.member("src/docs/readme.md")).last, "hello from inside")
+    }
+
+    func testOversizedMemberIsRefused() throws {
+        let big = dir.appendingPathComponent("zeros.bin")
+        FileManager.default.createFile(atPath: big.path, contents: nil)
+        let h = try FileHandle(forWritingTo: big)
+        try h.truncate(atOffset: UInt64(Document.memberLimit) + 1024)
+        try h.close()
+        try run("/usr/bin/zip", ["-q", "bomb.zip", "zeros.bin"])
+        XCTAssertThrowsError(try open("bomb.zip").member("zeros.bin")) { error in
+            XCTAssertTrue("\(error)".contains("MB"), "the refusal should say why")
+        }
+    }
+}
