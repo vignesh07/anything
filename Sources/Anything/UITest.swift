@@ -1,10 +1,45 @@
 import AppKit
 import CoreText
+import zlib
 
 /// `Anything --uitest` drives the real views with synthesised clicks, drags and
 /// keys, inside the real sandbox and against the real renderer, and checks what
 /// ends up selected and copied. Copies go to a private pasteboard.
 enum UITest {
+    /// A ZIP archive with its members stored uncompressed: enough to exercise archive browsing
+    /// from inside the sandbox, where no `zip` tool can be run.
+    static func makeZip(_ files: [(String, Data)]) -> Data {
+        func put(_ into: inout Data, _ value: Int, _ bytes: Int) {
+            for k in 0..<bytes { into.append(UInt8((value >> (k * 8)) & 0xFF)) }
+        }
+        var out = Data(), central = Data()
+        for (name, data) in files {
+            let crc = Int(data.withUnsafeBytes { crc32(0, $0.bindMemory(to: UInt8.self).baseAddress, uInt($0.count)) })
+            let nameBytes = Data(name.utf8)
+            let offset = out.count
+            // Fields shared by the local header and the central directory entry.
+            var shared = Data()
+            for (value, bytes) in [(20, 2), (0, 2), (0, 2), (0, 2), (0x21, 2), (crc, 4), (data.count, 4), (data.count, 4), (nameBytes.count, 2), (0, 2)] {
+                put(&shared, value, bytes)
+            }
+            put(&out, 0x0403_4B50, 4)
+            out.append(shared)
+            out.append(nameBytes)
+            out.append(data)
+            put(&central, 0x0201_4B50, 4)
+            put(&central, 20, 2)
+            central.append(shared)
+            for (value, bytes) in [(0, 2), (0, 2), (0, 2), (0, 4), (offset, 4)] { put(&central, value, bytes) }
+            central.append(nameBytes)
+        }
+        let directory = out.count
+        out.append(central)
+        for (value, bytes) in [(0x0605_4B50, 4), (0, 2), (0, 2), (files.count, 2), (files.count, 2), (central.count, 4), (directory, 4), (0, 2)] {
+            put(&out, value, bytes)
+        }
+        return out
+    }
+
     /// While the test runs, closing a window must not quit the app.
     static var running = false
 
@@ -203,6 +238,17 @@ enum UITest {
             if let f = content(folderDoc, FolderContentView.self) {
                 check("folder: lists items, folders first, numbers in natural order",
                       wait { f.testNames == ["zeta-dir", "alpha 9.txt", "alpha 10.txt", "beta.txt"] }, "names=\(main { f.testNames })")
+                // Typing in the search field narrows the listing; clearing it restores everything.
+                main { f.filter("ALPHA") }
+                check("folder: filtering narrows the listing, ignoring case", main { f.testNames } == ["alpha 9.txt", "alpha 10.txt"])
+                main { f.filter("") }
+                check("folder: clearing the filter restores it", main { f.testNames.count } == 4)
+                // A file created behind the app's back appears by itself, and disappears when removed.
+                let added = folder.appendingPathComponent("gamma.txt")
+                try? Data("g".utf8).write(to: added)
+                check("folder: a new file appears without reloading", wait(seconds: 5) { f.testNames.contains("gamma.txt") })
+                try? FileManager.default.removeItem(at: added)
+                check("folder: a deleted file disappears", wait(seconds: 5) { !f.testNames.contains("gamma.txt") })
                 // The same window is a browser: the tree mirrors the folder and drives the main pane.
                 if let tree = main({ folderDoc.testSidebar }) {
                     check("browser: sidebar lists the folder", wait { tree.testVisibleNames == ["zeta-dir", "alpha 9.txt", "alpha 10.txt", "beta.txt"] },
@@ -211,6 +257,13 @@ enum UITest {
                     check("browser: selecting a file shows it in the same window",
                           content(folderDoc, TextRowsView.self) != nil && main { folderDoc.url.lastPathComponent } == "beta.txt")
                     check("browser: no extra window was opened", main { DocumentWindowController.all.filter { $0.url.path.contains("ui-folder") }.count } == 1)
+                    main { folderDoc.goBack(nil) }
+                    check("browser: Back returns to the folder", content(folderDoc, FolderContentView.self) != nil && main { folderDoc.url.lastPathComponent } == "ui-folder")
+                    main { folderDoc.goForward(nil) }
+                    check("browser: Forward returns to the file", content(folderDoc, TextRowsView.self) != nil && main { folderDoc.url.lastPathComponent } == "beta.txt")
+                    main { folderDoc.goUp(nil) }
+                    check("browser: Up goes to the enclosing folder, and stops at the root",
+                          content(folderDoc, FolderContentView.self) != nil && main { folderDoc.goUp(nil); return folderDoc.url.lastPathComponent } == "ui-folder")
                     // Arrowing through files: focus stays in the tree, and files passed over are released.
                     main {
                         tree.testFocus()
@@ -243,6 +296,51 @@ enum UITest {
                 check("folder: view loads", false)
             }
             shut(folderDoc)
+
+            // --- Archives: look inside, and inside what is inside, without extracting anything
+            let nested = makeZip([("deep.txt", Data("deep inside\n".utf8))])
+            let zipURL = tmp.appendingPathComponent("ui.zip")
+            try? makeZip([("inner/hello.txt", Data("hello there\n".utf8)), ("nested.zip", nested)]).write(to: zipURL)
+            let zipDoc = open(zipURL)
+            if let listing = content(zipDoc, ArchiveContentView.self) {
+                check("archive: lists its contents", wait { listing.testNames == ["inner/hello.txt", "nested.zip"] }, "names=\(main { listing.testNames })")
+                main { zipDoc.go(to: Location(url: zipURL, members: ["inner/hello.txt"])) }
+                if let t = content(zipDoc, TextRowsView.self), wait({ t.testReady }) {
+                    main { t.selectAll(nil) }
+                    check("archive: a file inside opens in the same window", copied { t.copy(nil) } == "hello there")
+                    check("archive: the window is titled after the item", main { zipDoc.window?.title } == "hello.txt")
+                } else {
+                    check("archive: a file inside opens", false)
+                }
+                main { zipDoc.goBack(nil) }
+                check("archive: Back returns to the listing", content(zipDoc, ArchiveContentView.self) != nil)
+                main { zipDoc.go(to: Location(url: zipURL, members: ["nested.zip", "deep.txt"])) }
+                if let t = content(zipDoc, TextRowsView.self), wait({ t.testReady }) {
+                    main { t.selectAll(nil) }
+                    check("archive: a file inside an archive inside an archive opens", copied { t.copy(nil) } == "deep inside")
+                } else {
+                    check("archive: nested file opens", false)
+                }
+                main { zipDoc.goUp(nil) }
+                if let inner = content(zipDoc, ArchiveContentView.self) {
+                    check("archive: Up from a nested file lists the nested archive", wait { inner.testNames == ["deep.txt"] })
+                } else {
+                    check("archive: Up reaches the nested archive", false)
+                }
+                main { zipDoc.go(to: Location(url: zipURL, members: ["missing.txt"])) }
+                check("archive: a missing item shows a message, not a crash", content(zipDoc, MessageView.self) != nil)
+                main { zipDoc.goBack(nil) }
+                _ = content(zipDoc, ArchiveContentView.self)
+                usleep(500_000)
+                var open = -1
+                let counted = DispatchSemaphore(value: 0)
+                main { Renderer.shared.proxy.openCount { open = $0; counted.signal() } }
+                _ = counted.wait(timeout: .now() + 5)
+                check("archive: containers passed through are closed in the renderer", open == 1, "renderer holds \(open) documents")
+            } else {
+                check("archive: view loads", false)
+            }
+            shut(zipDoc)
 
             // --- Media: decoded in the sandbox, shown as surfaces, controlled from here
             let soundURL = tmp.appendingPathComponent("ui.aiff")

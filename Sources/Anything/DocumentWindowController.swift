@@ -1,19 +1,36 @@
 import AppKit
 import Shared
 
+/// Where a window is: a file or folder on disk, and optionally a path of members leading
+/// into archives inside it (each one opened from the one before).
+struct Location: Equatable {
+    var url: URL
+    var members: [String] = []
+
+    var name: String { members.last.map { ($0 as NSString).lastPathComponent } ?? url.lastPathComponent }
+}
+
 enum Mode: Int {
     case preview, text, hex
 }
 
 /// One window per file. It opens the file read-only, passes the descriptor to
 /// the renderer, and from then on only ever displays what the renderer returns.
-final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSToolbarDelegate, NSMenuItemValidation {
+final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSToolbarDelegate, NSMenuItemValidation, NSSearchFieldDelegate {
     static var all: [DocumentWindowController] = []
     private static let modeItem = NSToolbarItem.Identifier("mode")
     private static let searchItem = NSToolbarItem.Identifier("search")
 
     /// The file or folder on screen. In a folder browser this changes as you navigate.
-    private(set) var url: URL
+    private(set) var location: Location
+    var url: URL { location.url }
+    private var backStack: [Location] = []
+    private var forwardStack: [Location] = []
+    private let navControl = NSSegmentedControl(
+        images: [NSImage(systemSymbolName: "chevron.left", accessibilityDescription: "Back")!,
+                 NSImage(systemSymbolName: "chevron.right", accessibilityDescription: "Forward")!],
+        trackingMode: .momentary, target: nil, action: nil)
+    private static let navItem = NSToolbarItem.Identifier("nav")
     private var sidebar: FolderSidebar?
     private let sidebarHost = NSView()
     private var sidebarWidth: NSLayoutConstraint?
@@ -38,7 +55,7 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTo
     private let search = NSSearchToolbarItem(itemIdentifier: DocumentWindowController.searchItem)
 
     init(url: URL) {
-        self.url = url
+        location = Location(url: url)
         let window = NSWindow(
             contentRect: NSRect(x: 0, y: 0, width: 980, height: 720),
             styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: true)
@@ -55,6 +72,12 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTo
         window.center()
         window.setFrameAutosaveName("Document")
 
+        navControl.target = self
+        navControl.action = #selector(navClicked)
+        navControl.segmentStyle = .separated
+        navControl.setEnabled(false, forSegment: 0)
+        navControl.setEnabled(false, forSegment: 1)
+        search.searchField.delegate = self
         modeControl.target = self
         modeControl.action = #selector(modeChanged)
         modeControl.segmentStyle = .separated
@@ -165,6 +188,7 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTo
     var testContent: NSView? { content }
     var testSidebar: FolderSidebar? { sidebar }
     var testAfterSend: (() -> Void)?
+    var testCanGoBack: Bool { !backStack.isEmpty }
 
     /// Seconds since this process was created, from the kernel's own record of when that was.
     private static func processAge() -> Double {
@@ -250,6 +274,48 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTo
         }
     }
 
+    /// Steps down through any archive members on the way to the item this window shows.
+    private func arrive(_ id: Int, _ info: DocInfo, remaining: ArraySlice<String>, gen: Int) {
+        guard let next = remaining.first else { return finish(id, info) }
+        let proxy = Renderer.shared.proxy { [weak self] in
+            guard let self, gen == self.generation else { return }
+            self.showMessage("exclamationmark.triangle", "The renderer stopped", "It could not open this item. The app itself is unaffected.")
+        }
+        proxy.openMember(id, name: next) { [weak self] child, data, error in
+            DispatchQueue.main.async {
+                // The archive has done its job once its member is open.
+                Renderer.shared.proxy.close(id)
+                guard let self, gen == self.generation else {
+                    if child != 0 { Renderer.shared.proxy.close(child) }
+                    return
+                }
+                guard child != 0, let data, let childInfo = try? JSONDecoder().decode(DocInfo.self, from: data) else {
+                    return self.showMessage("exclamationmark.triangle", "Can’t open this item", error ?? "Unknown error")
+                }
+                self.arrive(child, childInfo, remaining: remaining.dropFirst(), gen: gen)
+            }
+        }
+    }
+
+    private func finish(_ id: Int, _ info: DocInfo) {
+        self.docID = id
+        self.info = info
+        let inside = location.members.isEmpty ? "" : "  ·  inside \(url.lastPathComponent)"
+        self.window?.subtitle = "\(info.typeName) — \(byteString(info.size))\(inside)"
+        self.modeControl.setEnabled(self.hasPreview, forSegment: Mode.preview.rawValue)
+        self.show(self.hasPreview ? .preview : info.kind == "text" ? .text : .hex)
+        // `-Dump 1` writes what the window ends up showing to the app's own temporary
+        // folder, so a file opened the normal way can be checked without a screen.
+        if UserDefaults.standard.volatileDomain(forName: UserDefaults.argumentDomain)["Dump"] != nil {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2.5) { [weak self] in self?.dump() }
+        }
+        // `-Find <text>` on the command line opens straight to the first match.
+        if let query = UserDefaults.standard.volatileDomain(forName: UserDefaults.argumentDomain)["Find"] as? String {
+            self.search.searchField.stringValue = query
+            self.findNext(nil)
+        }
+    }
+
     @objc private func approveDownload() {
         downloadApproved = url
         load()
@@ -271,21 +337,7 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTo
                 guard id != 0, let data, let info = try? JSONDecoder().decode(DocInfo.self, from: data) else {
                     return self.showMessage("exclamationmark.triangle", "Can’t read this file", error ?? "Unknown error")
                 }
-                self.docID = id
-                self.info = info
-                self.window?.subtitle = "\(info.typeName) — \(byteString(info.size))"
-                self.modeControl.setEnabled(self.hasPreview, forSegment: Mode.preview.rawValue)
-                self.show(self.hasPreview ? .preview : info.kind == "text" ? .text : .hex)
-                // `-Dump 1` writes what the window ends up showing to the app's own temporary
-                // folder, so a file opened the normal way can be checked without a screen.
-                if UserDefaults.standard.volatileDomain(forName: UserDefaults.argumentDomain)["Dump"] != nil {
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 2.5) { [weak self] in self?.dump() }
-                }
-                // `-Find <text>` on the command line opens straight to the first match.
-                if let query = UserDefaults.standard.volatileDomain(forName: UserDefaults.argumentDomain)["Find"] as? String {
-                    self.search.searchField.stringValue = query
-                    self.findNext(nil)
-                }
+                self.arrive(id, info, remaining: self.location.members[...], gen: gen)
             }
         }
         // Test seam: runs once, right after the request leaves and before its reply can arrive.
@@ -304,19 +356,62 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTo
     }
 
     /// Shows another file or folder in this window, releasing the one that was open.
-    func navigate(to target: URL) {
-        guard target != url else { return }
+    func navigate(to target: URL) { go(to: Location(url: target)) }
+
+    func go(to target: Location, recording: Bool = true) {
+        guard target != location else { return }
+        if recording {
+            backStack.append(location)
+            if backStack.count > 200 { backStack.removeFirst() }
+            forwardStack = []
+        }
         if docID != 0 { Renderer.shared.proxy.close(docID) }
-        url = target
+        location = target
         info = nil
         webAllowedOnce = false
         firstContent = nil
         resets = []
-        window?.title = target.lastPathComponent
-        window?.representedURL = target
-        window?.tab.title = target.lastPathComponent
-        sidebar?.reveal(target)
+        window?.title = target.name
+        window?.representedURL = target.url
+        window?.tab.title = target.name
+        search.searchField.stringValue = ""
+        sidebar?.reveal(target.url)
+        updateNavigation()
         load()
+    }
+
+    private func updateNavigation() {
+        navControl.setEnabled(!backStack.isEmpty, forSegment: 0)
+        navControl.setEnabled(!forwardStack.isEmpty, forSegment: 1)
+    }
+
+    @objc private func navClicked() {
+        if navControl.selectedSegment == 0 { goBack(nil) } else { goForward(nil) }
+    }
+
+    @objc func goBack(_ sender: Any?) {
+        guard let previous = backStack.popLast() else { return }
+        forwardStack.append(location)
+        go(to: previous, recording: false)
+    }
+
+    @objc func goForward(_ sender: Any?) {
+        guard let next = forwardStack.popLast() else { return }
+        backStack.append(location)
+        go(to: next, recording: false)
+    }
+
+    /// The place one level up: out of an archive member to its archive, or to the enclosing
+    /// folder while that is still inside the folder being browsed.
+    private var parentLocation: Location? {
+        if !location.members.isEmpty { return Location(url: url, members: Array(location.members.dropLast())) }
+        guard let root = sidebar?.root.url.standardizedFileURL.path else { return nil }
+        let here = url.standardizedFileURL.path
+        return here != root && here.hasPrefix(root + "/") ? Location(url: url.deletingLastPathComponent()) : nil
+    }
+
+    @objc func goUp(_ sender: Any?) {
+        if let parent = parentLocation { go(to: parent) }
     }
 
     @objc func toggleSidebar(_ sender: Any?) {
@@ -376,7 +471,13 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTo
         case (.preview, "pdf"):
             install(PDFContentView(doc: docID, pageSizes: info.pageSizes ?? [], status: status))
         case (.preview, "archive"):
-            install(ArchiveContentView(doc: docID, status: status))
+            let listing = ArchiveContentView(doc: docID, status: status)
+            // Opening an item inside an archive shows it here, without extracting anything to disk.
+            listing.onOpen = { [weak self] name in
+                guard let self else { return }
+                self.go(to: Location(url: self.url, members: self.location.members + [name]))
+            }
+            install(listing)
         case (.text, _):
             install(TextRowsView(doc: docID, fileSize: info.size, status: status))
         default:
@@ -421,8 +522,14 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTo
     @objc func findNext(_ sender: Any?) { find(backwards: false) }
     @objc func findPrevious(_ sender: Any?) { find(backwards: true) }
 
+    /// In a folder, the search field filters the listing as you type.
+    func controlTextDidChange(_ notification: Notification) {
+        (content as? FolderContentView)?.filter(search.searchField.stringValue)
+    }
+
     private func find(backwards: Bool) {
         let query = search.searchField.stringValue
+        if let folder = content as? FolderContentView { return folder.filter(query) }
         guard !query.isEmpty, info != nil, docID != 0 else { return }
         // Search runs over the file's bytes, so it needs the text or hex view.
         // Search works on bytes; leaving a playing video to do it would be a surprise.
@@ -434,6 +541,9 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTo
     func validateMenuItem(_ item: NSMenuItem) -> Bool {
         let ready = info != nil && docID != 0
         switch item.action {
+        case #selector(goBack(_:)): return !backStack.isEmpty
+        case #selector(goForward(_:)): return !forwardStack.isEmpty
+        case #selector(goUp(_:)): return parentLocation != nil
         case #selector(toggleSidebar(_:)):
             item.title = (sidebarWidth?.constant ?? 0) > 0 ? "Hide Sidebar" : "Show Sidebar"
             return sidebar != nil
@@ -461,7 +571,7 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTo
     }
 
     func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
-        [.flexibleSpace, Self.modeItem, .flexibleSpace, Self.searchItem]
+        [Self.navItem, .flexibleSpace, Self.modeItem, .flexibleSpace, Self.searchItem]
     }
 
     func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
@@ -471,6 +581,12 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTo
     func toolbar(_ toolbar: NSToolbar, itemForItemIdentifier id: NSToolbarItem.Identifier,
                  willBeInsertedIntoToolbar flag: Bool) -> NSToolbarItem? {
         if id == Self.searchItem { return search }
+        if id == Self.navItem {
+            let item = NSToolbarItem(itemIdentifier: id)
+            item.view = navControl
+            item.label = "Back/Forward"
+            return item
+        }
         let item = NSToolbarItem(itemIdentifier: id)
         item.view = modeControl
         item.label = "View"

@@ -226,6 +226,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
             item("Enter Full Screen", #selector(NSWindow.toggleFullScreen(_:)), "f", [.command, .control]),
         ]))
         // macOS adds Show Tab Bar, Merge All Windows and Move Tab to New Window to this menu itself.
+        main.addItem(menu("Go", [
+            item("Back", #selector(DocumentWindowController.goBack(_:)), "["),
+            item("Forward", #selector(DocumentWindowController.goForward(_:)), "]"),
+            item("Enclosing Folder", #selector(DocumentWindowController.goUp(_:)), String(UnicodeScalar(NSUpArrowFunctionKey)!)),
+        ]))
         let window = menu("Window", [
             item("Minimize", #selector(NSWindow.performMiniaturize(_:)), "m"),
             item("Zoom", #selector(NSWindow.performZoom(_:))),

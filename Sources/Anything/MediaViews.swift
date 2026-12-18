@@ -129,6 +129,8 @@ final class ImageContentView: NSView {
 /// Lists what is inside a ZIP-based file without extracting anything.
 final class ArchiveContentView: NSView, NSTableViewDataSource, NSTableViewDelegate {
     private var entries: [ArchiveEntry] = []
+    /// Called with a member's name when it is double-clicked or opened with Return.
+    var onOpen: ((String) -> Void)?
     private let table = NSTableView()
     private let scroll = NSScrollView()
 
@@ -150,6 +152,8 @@ final class ArchiveContentView: NSView, NSTableViewDataSource, NSTableViewDelega
         table.style = .inset
         table.rowHeight = 24
         table.allowsMultipleSelection = true
+        table.target = self
+        table.doubleAction = #selector(openSelected)
         scroll.documentView = table
         scroll.hasVerticalScroller = true
         scroll.hasHorizontalScroller = true
@@ -165,7 +169,7 @@ final class ArchiveContentView: NSView, NSTableViewDataSource, NSTableViewDelega
                 self.table.reloadData()
                 let files = list.filter { !$0.isDirectory }
                 let total = files.reduce(Int64(0)) { $0 + $1.size }
-                status("\(grouped(files.count)) \(files.count == 1 ? "file" : "files")  ·  \(byteString(total)) uncompressed")
+                status("\(grouped(files.count)) \(files.count == 1 ? "file" : "files")  ·  \(byteString(total)) uncompressed  ·  Double-click to look inside")
             }
         }
     }
@@ -176,6 +180,21 @@ final class ArchiveContentView: NSView, NSTableViewDataSource, NSTableViewDelega
         super.layout()
         scroll.frame = bounds
     }
+
+    @objc private func openSelected() {
+        let row = table.clickedRow >= 0 ? table.clickedRow : table.selectedRow
+        guard row >= 0, row < entries.count, !entries[row].isDirectory else { return }
+        onOpen?(entries[row].name)
+    }
+
+    override var acceptsFirstResponder: Bool { true }
+    override func becomeFirstResponder() -> Bool { window?.makeFirstResponder(table) ?? false }
+
+    override func keyDown(with event: NSEvent) {
+        if event.keyCode == 36 || event.keyCode == 76 { openSelected() } else { super.keyDown(with: event) }
+    }
+
+    var testNames: [String] { entries.map(\.name) }
 
     func numberOfRows(in tableView: NSTableView) -> Int { entries.count }
 

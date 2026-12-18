@@ -8,6 +8,12 @@ final class FolderContentView: NSView, NSTableViewDataSource, NSTableViewDelegat
     /// Set when this listing is part of a browser: opening an item shows it in the same window.
     var onOpen: ((URL) -> Void)?
     private var entries: [DirEntry] = []
+    private var all: [DirEntry] = []
+    private var total = 0
+    private var query = ""
+    private let status: (String) -> Void
+    private var watcher: DispatchSourceFileSystemObject?
+    private var rescanPending = false
     private let table = NSTableView()
     private let scroll = NSScrollView()
     private let dates: DateFormatter = {
@@ -21,6 +27,7 @@ final class FolderContentView: NSView, NSTableViewDataSource, NSTableViewDelegat
 
     init(url: URL, status: @escaping (String) -> Void) {
         folder = url
+        self.status = status
         super.init(frame: .zero)
         sizes.countStyle = .file
         for (id, title, width) in [("name", "Name", 420.0), ("kind", "Kind", 190.0), ("size", "Size", 90.0), ("modified", "Modified", 170.0)] {
@@ -43,16 +50,60 @@ final class FolderContentView: NSView, NSTableViewDataSource, NSTableViewDelegat
         scroll.autohidesScrollers = true
         addSubview(scroll)
         status("Reading…")
+        rescan()
+        watch()
+    }
+
+    deinit { watcher?.cancel() }
+
+    private func rescan() {
+        let url = folder
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             let (list, total) = DirectoryScanner.scan(url)
             DispatchQueue.main.async {
                 guard let self else { return }
-                self.entries = list
-                self.table.reloadData()
-                let more = total > list.count ? "  ·  showing the first \(grouped(list.count))" : ""
-                status("\(grouped(total)) \(total == 1 ? "item" : "items")\(more)  ·  Double-click to open")
+                self.all = list
+                self.total = total
+                self.apply()
             }
         }
+    }
+
+    /// Keeps the listing current as files are added, removed or renamed, without polling:
+    /// the kernel reports changes to the folder, and bursts are folded into one re-read.
+    private func watch() {
+        let fd = open(folder.path, O_EVTONLY)
+        guard fd >= 0 else { return }
+        let source = DispatchSource.makeFileSystemObjectSource(fileDescriptor: fd, eventMask: [.write, .rename, .delete, .extend], queue: .main)
+        source.setEventHandler { [weak self] in
+            guard let self, !self.rescanPending else { return }
+            self.rescanPending = true
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self] in
+                self?.rescanPending = false
+                self?.rescan()
+            }
+        }
+        source.setCancelHandler { close(fd) }
+        source.resume()
+        watcher = source
+    }
+
+    /// Narrows the listing to names containing `text`, ignoring case.
+    func filter(_ text: String) {
+        guard text != query else { return }
+        query = text
+        apply()
+    }
+
+    private func apply() {
+        let selected = Set(table.selectedRowIndexes.filter { $0 < entries.count }.map { entries[$0].name })
+        entries = query.isEmpty ? all : all.filter { $0.name.range(of: query, options: [.caseInsensitive, .diacriticInsensitive]) != nil }
+        table.reloadData()
+        // Keep the selection on the same files across a refresh.
+        table.selectRowIndexes(IndexSet(entries.indices.filter { selected.contains(entries[$0].name) }), byExtendingSelection: false)
+        let more = total > all.count ? "  ·  showing the first \(grouped(all.count))" : ""
+        let count = query.isEmpty ? "\(grouped(total)) \(total == 1 ? "item" : "items")" : "\(grouped(entries.count)) of \(grouped(total)) match “\(query)”"
+        status("\(count)\(more)  ·  Double-click to open")
     }
 
     required init?(coder: NSCoder) { fatalError() }
