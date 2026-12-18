@@ -416,3 +416,146 @@ final class MarkdownTests: XCTestCase {
         _ = Markdown.runs("\u{0}\u{FFFD}| | |\n|-|\n" + String(repeating: "|", count: 10_000))
     }
 }
+
+/// Holds the vectorised, parallel index to exact agreement with the plain
+/// sequential definition of a row, on inputs built to hit every edge.
+final class FastIndexTests: XCTestCase {
+    func makeFile(_ bytes: [UInt8]) throws -> MappedFile {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("anything-fi-\(UUID().uuidString)")
+        try Data(bytes).write(to: url)
+        defer { try? FileManager.default.removeItem(at: url) }
+        return try MappedFile(fd: Darwin.open(url.path, O_RDONLY))
+    }
+
+    /// Every row by the reference rule, walking the file once from the top.
+    func reference(_ f: MappedFile) -> [TextIndex.Row] {
+        var st = TextIndex.State(offset: 0, line: 1, cont: false)
+        var rows: [TextIndex.Row] = []
+        while st.offset < f.size { rows.append(TextIndex.nextRow(f.base, f.size, &st)) }
+        return rows
+    }
+
+    func check(_ bytes: [UInt8], segmentBytes: Int, _ label: String) throws {
+        let f = try makeFile(bytes)
+        let expected = reference(f)
+        let index = TextIndex(file: f, language: nil, segmentBytes: segmentBytes)
+        while !index.status().done { usleep(500) }
+        let s = index.status()
+        XCTAssertEqual(s.rows, expected.count, "\(label): row count")
+        XCTAssertEqual(s.lines, expected.last?.line ?? 0, "\(label): line count")
+        guard s.rows == expected.count, !expected.isEmpty else { return }
+        let all = index.rows(start: 0, count: s.rows)
+        for (i, e) in expected.enumerated() {
+            let text = TextIndex.decode(f.base + e.start, e.end - e.start)
+            if all.rows[i] != text || all.lines[i] != (e.cont ? 0 : e.line) {
+                return XCTFail("\(label): row \(i) differs from the reference")
+            }
+        }
+        // Random access must agree with reading from the top, wherever it lands.
+        var rng = SystemRandomNumberGenerator()
+        for _ in 0..<300 {
+            let r = Int.random(in: 0..<expected.count, using: &rng)
+            let got = index.rows(start: r, count: 3)
+            let e = expected[r]
+            XCTAssertEqual(got.rows.first, TextIndex.decode(f.base + e.start, e.end - e.start), "\(label): random row \(r)")
+            XCTAssertEqual(got.lines.first, e.cont ? 0 : e.line, "\(label): random line \(r)")
+            let offset = Int.random(in: 0..<f.size, using: &rng)
+            let found = index.row(containing: offset)
+            let want = expected.lastIndex { $0.start <= offset }
+            XCTAssertEqual(found?.row, want, "\(label): row containing offset \(offset)")
+            XCTAssertEqual(found?.start, want.map { expected[$0].start }, "\(label): row start for offset \(offset)")
+        }
+    }
+
+    func testAgreesWithReferenceOnAdversarialInputs() throws {
+        var rng = SystemRandomNumberGenerator()
+        func randomText(_ target: Int, longLines: Bool, crlf: Bool, trailing: Bool) -> [UInt8] {
+            var out: [UInt8] = []
+            while out.count < target {
+                let roll = Int.random(in: 0..<100, using: &rng)
+                let length = roll < 15 ? 0 : roll < 80 ? Int.random(in: 1..<90, using: &rng)
+                    : longLines && roll > 96 ? Int.random(in: 1990..<7000, using: &rng) : Int.random(in: 60..<130, using: &rng)
+                var made = 0
+                while made < length {
+                    switch Int.random(in: 0..<20, using: &rng) {
+                    case 0: out += Array("é".utf8); made += 2
+                    case 1: out += Array("😀".utf8); made += 4
+                    case 2: out += Array("漢".utf8); made += 3
+                    case 3: out.append(0x80); made += 1 // stray continuation byte
+                    default: out.append(UInt8.random(in: 0x20..<0x7F, using: &rng)); made += 1
+                    }
+                }
+                if crlf { out.append(0x0D) }
+                out.append(0x0A)
+            }
+            if !trailing { out.removeLast(crlf ? 2 : 1) }
+            return out
+        }
+        for segmentBytes in [64, 1000, 4096, 200_000, 32 << 20] {
+            for (k, bytes) in [
+                randomText(400_000, longLines: true, crlf: false, trailing: true),
+                randomText(400_000, longLines: true, crlf: true, trailing: false),
+                randomText(900_000, longLines: false, crlf: false, trailing: false),
+            ].enumerated() {
+                try check(bytes, segmentBytes: segmentBytes, "seg \(segmentBytes) text \(k)")
+            }
+        }
+    }
+
+    func testEdgeShapes() throws {
+        let big = TextIndex.maxRowBytes
+        let shapes: [(String, [UInt8])] = [
+            ("only newlines", [UInt8](repeating: 0x0A, count: 5000)),
+            ("no newline at all", [UInt8](repeating: 0x61, count: 300_000)),
+            ("single byte", [0x61]),
+            ("single newline", [0x0A]),
+            ("exact row then newline", [UInt8](repeating: 0x61, count: big) + [0x0A, 0x62]),
+            ("row plus one", [UInt8](repeating: 0x61, count: big + 1) + [0x0A]),
+            ("all continuation bytes", [UInt8](repeating: 0x80, count: 9000)),
+            ("newline on every 64th byte", (0..<20_000).map { $0 % 64 == 63 ? 0x0A : 0x61 }),
+            ("newline at 63 and 64", (0..<20_000).map { $0 % 128 == 63 || $0 % 128 == 64 ? 0x0A : 0x61 }),
+            ("long line across segments", [0x61, 0x0A] + [UInt8](repeating: 0x62, count: 50_000) + [0x0A, 0x63]),
+            ("exactly 1024 rows", [UInt8]((0..<1024).flatMap { _ in [UInt8(0x61), 0x0A] })),
+            ("exactly 1025 rows", [UInt8]((0..<1025).flatMap { _ in [UInt8(0x61), 0x0A] })),
+        ]
+        for (label, bytes) in shapes {
+            for segmentBytes in [64, 100, 4096, 32 << 20] { try check(bytes, segmentBytes: segmentBytes, "\(label) seg \(segmentBytes)") }
+        }
+    }
+
+    func testSearchAgreesWithNaiveScan() throws {
+        var rng = SystemRandomNumberGenerator()
+        let alphabet = Array("abcABC xyz\n-_.09".utf8)
+        let hay = (0..<200_000).map { _ in alphabet.randomElement(using: &rng)! }
+        let f = try makeFile(hay)
+        func naive(_ needle: [UInt8], from: Int, backwards: Bool) -> Int? {
+            let n = needle.count
+            guard n > 0, n <= hay.count else { return nil }
+            func at(_ i: Int) -> Bool { (0..<n).allSatisfy { ByteSearch.fold(hay[i + $0]) == ByteSearch.fold(needle[$0]) } }
+            if backwards { return stride(from: min(from, hay.count - n), through: 0, by: -1).first(where: at) }
+            return from > hay.count - n ? nil : (max(0, from)...(hay.count - n)).first(where: at)
+        }
+        for _ in 0..<400 {
+            let length = Int.random(in: 1...9, using: &rng)
+            // Half the needles are lifted from the haystack so matches are common.
+            let needle: [UInt8]
+            if Bool.random(using: &rng) {
+                let at = Int.random(in: 0..<(hay.count - length), using: &rng)
+                needle = Array(hay[at..<(at + length)])
+            } else {
+                needle = (0..<length).map { _ in alphabet.randomElement(using: &rng)! }
+            }
+            let from = Int.random(in: -5..<(hay.count + 5), using: &rng)
+            for backwards in [false, true] {
+                let got = ByteSearch.find(f.base, f.size, needle: needle, from: from, backwards: backwards) { false }
+                XCTAssertEqual(got, naive(needle, from: from, backwards: backwards),
+                               "needle \(String(decoding: needle, as: UTF8.self).debugDescription) from \(from) backwards \(backwards)")
+            }
+        }
+        // Needle at the very end, at the very start, longer than the file, and empty.
+        XCTAssertEqual(ByteSearch.find(f.base, f.size, needle: Array(hay.suffix(7)), from: hay.count - 7, backwards: false) { false }, hay.count - 7)
+        XCTAssertEqual(ByteSearch.find(f.base, f.size, needle: Array(hay.prefix(7)), from: 0, backwards: true) { false }, 0)
+        XCTAssertNil(ByteSearch.find(f.base, f.size, needle: hay + [0x61], from: 0, backwards: false) { false })
+        XCTAssertNil(ByteSearch.find(f.base, f.size, needle: [], from: 0, backwards: false) { false })
+    }
+}

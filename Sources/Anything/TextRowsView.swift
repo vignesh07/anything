@@ -57,6 +57,8 @@ final class TextRowsView: RowsView, Findable, NSMenuItemValidation {
     private var lastQuery = ""
     private var lastMatch: Int64?
     private var notice: String?
+    /// A match in rows the app has not been told about yet; shown once it has.
+    private var pendingReveal: Int?
     private let pad: CGFloat = 10
 
     init(doc: Int, fileSize: Int64, status: @escaping (String) -> Void) {
@@ -87,6 +89,11 @@ final class TextRowsView: RowsView, Findable, NSMenuItemValidation {
                 self.indexed = bytes
                 self.done = done
                 self.rowCount = rows
+                if let row = self.pendingReveal, row < rows {
+                    self.pendingReveal = nil
+                    self.layoutSubtreeIfNeeded()
+                    self.reveal(row: row)
+                }
                 self.needsDisplay = true
                 self.report()
                 if !done {
@@ -330,6 +337,9 @@ final class TextRowsView: RowsView, Findable, NSMenuItemValidation {
                 self.lastMatch = offset
                 self.anchor = Pos(row: row, col: col)
                 self.head = Pos(row: row, col: col + length)
+                // Search can outrun the row count the app last heard about.
+                self.pendingReveal = row >= self.rowCount ? row : nil
+                self.layoutSubtreeIfNeeded()
                 self.reveal(row: row)
                 self.report()
             }

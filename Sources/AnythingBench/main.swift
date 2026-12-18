@@ -1,0 +1,46 @@
+import Foundation
+import RenderKit
+
+// Usage: AnythingBench <file> [needle]
+// Times what the viewer does to a file: open, index every row, and search it.
+func ms(_ t: Date) -> Double { Date().timeIntervalSince(t) * 1000 }
+func rate(_ bytes: Int, _ millis: Double) -> String { String(format: "%.2f GB/s", Double(bytes) / 1e9 / (millis / 1000)) }
+
+let args = CommandLine.arguments
+guard args.count >= 2 else { print("usage: AnythingBench <file> [needle]"); exit(2) }
+let needle = args.count > 2 ? args[2] : "this needle is not in the file"
+let fd = open(args[1], O_RDONLY)
+guard fd >= 0 else { print("cannot open \(args[1])"); exit(1) }
+
+var t = Date()
+let doc = try Document(fd: fd, name: (args[1] as NSString).lastPathComponent)
+let size = doc.file.size
+print(String(format: "open            %8.2f ms", ms(t)))
+
+// Touch every page once so later numbers measure the algorithm, not the disk.
+t = Date()
+var sum: UInt64 = 0
+var o = 0
+while o < size { sum &+= UInt64(doc.file.base[o]); o += 16384 }
+print(String(format: "page-in         %8.0f ms   (checksum %llu)", ms(t), sum))
+
+for pass in 1...3 {
+    t = Date()
+    let index = TextIndex(file: doc.file)
+    while !index.status().done { usleep(200) }
+    let s = index.status()
+    let m = ms(t)
+    print(String(format: "index pass %d    %8.1f ms   %@   %d rows, %d lines", pass, m, rate(size, m), s.rows, s.lines))
+    if pass == 3 {
+        t = Date()
+        let last = index.rows(start: s.rows - 1, count: 1).rows.first ?? ""
+        print(String(format: "last row fetch  %8.3f ms   \"%@\"", ms(t), String(last.prefix(40))))
+    }
+}
+
+for pass in 1...3 {
+    t = Date()
+    let m = doc.find(Array(needle.utf8), from: 0, backwards: false)
+    let e = ms(t)
+    print(String(format: "find pass %d     %8.1f ms   %@   %@", pass, e, rate(m.map { $0.offset } ?? size, e), m.map { "match at byte \($0.offset), row \($0.row)" } ?? "no match (full scan)"))
+}

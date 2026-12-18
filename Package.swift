@@ -9,9 +9,11 @@ let package = Package(
     platforms: [.macOS(.v13)],
     targets: [
         .target(name: "Shared"),
-        .target(name: "RenderKit", dependencies: ["Shared"]),
+        .target(name: "FastScan", cSettings: [.unsafeFlags(["-O3"])]),
+        .target(name: "RenderKit", dependencies: ["Shared", "FastScan"]),
         .executableTarget(name: "AnythingRenderer", dependencies: ["RenderKit", "Shared"]),
         .executableTarget(name: "Anything", dependencies: ["Shared"]),
+        .executableTarget(name: "AnythingBench", dependencies: ["RenderKit"]),
         .testTarget(name: "RenderKitTests", dependencies: ["RenderKit", "Shared"]),
     ]
 )

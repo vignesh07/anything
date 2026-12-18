@@ -12,15 +12,39 @@ the renderer, and the app tells you so and carries on.
 | File                                   | View                                              |
 | -------------------------------------- | ------------------------------------------------- |
 | PNG, JPEG, HEIC, AVIF, WebP, TIFF, RAW, PSD, GIF, BMP, EXR… | Zoomable image, decoded at screen resolution first |
-| PDF                                    | Continuous pages, re-rendered sharp at any zoom   |
+| PDF                                    | Continuous pages, sharp at any zoom, with text selection, copy and search |
+| Markdown                               | Rendered as native text; images are never fetched |
+| HTML, SVG                              | Rendered with JavaScript off and all network loads blocked |
 | ZIP and ZIP containers (docx, xlsx, jar, apk, epub, ipa…) | Contents listing, nothing extracted |
-| Text, code, logs, JSON, CSV…           | Text view with line numbers, selection, copy, find |
+| Text, code, logs, JSON, CSV…           | Syntax highlighting for ~50 languages, line numbers, selection, copy, find |
 | Everything else                        | Identified by content, shown as hex               |
 
-Any file can be switched to Text or Hex (⌘2, ⌘3). Size is not a concern: files
-are memory-mapped, text is indexed in the background at roughly 1 GB/s with
-about 2 MB of index per 100 million lines, and only visible rows ever reach the
-app.
+Any file can be switched to Text or Hex (⌘2, ⌘3). Light and dark follow the
+system or can be pinned from View ▸ Appearance.
+
+## Speed
+
+Files are memory-mapped and never loaded. A text file is cut into segments that
+are indexed on every core at once with NEON; only one checkpoint per 1,024 rows
+is kept, so the index for 33 million lines is about half a megabyte. Search
+compares two rare bytes of the needle across 16 positions at a time and fans
+out across cores when a match is not nearby.
+
+Measured on a 4.29 GB log (33.5 million lines), Apple M5, file already in the
+page cache, `swift run -c release AnythingBench <file> <needle>`:
+
+| Task                              | Anything       | Reference                         |
+| --------------------------------- | -------------- | --------------------------------- |
+| Index every line                  | 33 ms (130 GB/s) | `wc -l`: 3,186 ms (1.35 GB/s)   |
+| Case-insensitive search, full scan | 50–100 ms (43–87 GB/s) | ripgrep 14 `-i -F`: 960–1,360 ms; `grep -i -F`: 65,700 ms |
+
+Read these with care. The file was cached, so this measures memory speed, not
+disk; a cold file is limited by the SSD. Anything uses all ten cores on one file
+while ripgrep searches a single file on one thread, and the ripgrep here was an
+Intel build under Rosetta, so a native build would be faster than shown. The
+techniques are known ones (vectorised newline masks, Muła's two-byte filter,
+rare-byte selection) applied to one file in parallel; nothing here is claimed as
+a new algorithm.
 
 ## How the sandbox works
 
@@ -34,8 +58,17 @@ app.
 ```
 
 The package enforces this: the app target does not link `RenderKit`, the
-library that contains every parser. Help yourself to **Anything ▸ Verify
-Sandbox…**, which tests the restrictions live in both processes.
+library that contains every parser. **Anything ▸ Verify Sandbox…** tests the
+restrictions live in both processes.
+
+HTML and SVG are the one exception to "the renderer parses everything": they are
+parsed by WebKit's own sandboxed web-content process. WebKit refuses to run in
+an app that cannot make outgoing connections, so the app process has that one
+network entitlement; the renderer has none. A page is held inert by three
+independent locks: JavaScript is disabled, a content rule blocks every resource
+load, and every navigation after the first is refused.
+`scripts/test-html-isolation.sh` opens a hostile page against a logging server
+and fails if a single request arrives.
 
 ## Build
 
@@ -46,12 +79,13 @@ Requires Xcode 15+ on Apple Silicon.
 open build/Anything.app
 swift test                      # parser and renderer tests
 build/Anything.app/Contents/MacOS/Anything --selftest   # end-to-end, inside the real sandboxes
+./scripts/test-html-isolation.sh   # hostile HTML must make zero network requests
 ```
 
 ## Not yet
 
-Audio and video, Office document rendering, syntax highlighting, CSV tables,
-PDF text selection, UTF-16 text, folders, auto-update.
+Audio and video, Office document rendering, CSV tables, regex search, UTF-16
+text, folders, auto-update.
 
 ## License
 
