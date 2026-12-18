@@ -88,6 +88,7 @@ Requires Xcode 15+ on Apple Silicon.
 open build/Anything.app
 swift test                      # parser and renderer tests
 build/Anything.app/Contents/MacOS/Anything --selftest   # end-to-end, inside the real sandboxes
+build/Anything.app/Contents/MacOS/Anything --uitest     # drives the real views with synthetic clicks, drags and keys
 ./scripts/test-html-isolation.sh   # hostile HTML must make zero network requests
 ```
 

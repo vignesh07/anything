@@ -207,6 +207,8 @@ final class JSONContentView: NSView, NSOutlineViewDataSource, NSOutlineViewDeleg
         return cell
     }
 
+    var testRowCount: Int { outline.numberOfRows }
+
     func validateMenuItem(_ item: NSMenuItem) -> Bool {
         item.action == #selector(copy(_:)) ? outline.selectedRow >= 0 : true
     }
@@ -218,7 +220,7 @@ final class JSONContentView: NSView, NSOutlineViewDataSource, NSOutlineViewDeleg
             return text(for: item).string
         }
         guard !lines.isEmpty else { return }
-        NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(lines.joined(separator: "\n"), forType: .string)
+        clipboard.clearContents()
+        clipboard.setString(lines.joined(separator: "\n"), forType: .string)
     }
 }

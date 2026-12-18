@@ -40,13 +40,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         NSApp.mainMenu = makeMenu()
         applyAppearance()
         if CommandLine.arguments.contains("--selftest") { return SelfTest.run() }
+        if CommandLine.arguments.contains("--uitest") { return UITest.run() }
         if DocumentWindowController.all.isEmpty { showWelcome() }
         NSApp.activate(ignoringOtherApps: true)
     }
 
     func application(_ application: NSApplication, open urls: [URL]) { open(urls) }
 
-    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { !UITest.running }
 
     func applicationSupportsSecureRestorableState(_ app: NSApplication) -> Bool { false }
 

@@ -373,8 +373,8 @@ final class GridRows: RowsView, NSMenuItemValidation {
                     }
                     if rows.isEmpty || from + rows.count > sel.rows.upperBound {
                         if sel.rows.count == 1, out.hasSuffix("\n") { out.removeLast() }
-                        NSPasteboard.general.clearContents()
-                        NSPasteboard.general.setString(out, forType: .string)
+                        clipboard.clearContents()
+                        clipboard.setString(out, forType: .string)
                     } else {
                         step(from + rows.count)
                     }
@@ -383,6 +383,18 @@ final class GridRows: RowsView, NSMenuItemValidation {
         }
         step(sel.rows.lowerBound)
     }
+
+    // MARK: Test support
+
+    var testReady: Bool { rowCount > 0 && measured }
+    func testWidth(_ c: Int) -> CGFloat { widths[c] }
+
+    func testPoint(row: Int, col: Int) -> NSPoint {
+        NSPoint(x: gutter - xOffset + (edges[col] + edges[col + 1]) / 2,
+                y: topInset + CGFloat(Double(row) - top) * rowHeight + rowHeight / 2)
+    }
+
+    func testEdgePoint(col: Int) -> NSPoint { NSPoint(x: gutter - xOffset + edges[col + 1], y: topInset / 2) }
 
     // MARK: Find
 
@@ -553,4 +565,6 @@ final class TableContentView: NSView, Findable {
     }
 
     func find(_ query: String, backwards: Bool) { grid.find(query, backwards: backwards) }
+
+    var testGrid: GridRows { grid }
 }

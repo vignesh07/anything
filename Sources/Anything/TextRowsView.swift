@@ -295,8 +295,8 @@ final class TextRowsView: RowsView, Findable, NSMenuItemValidation {
                         out += ns.substring(with: NSRange(location: lo, length: max(0, hi - lo)))
                     }
                     if rows.isEmpty || from + rows.count > b.row {
-                        NSPasteboard.general.clearContents()
-                        NSPasteboard.general.setString(out, forType: .string)
+                        clipboard.clearContents()
+                        clipboard.setString(out, forType: .string)
                     } else {
                         step(from + rows.count)
                     }
@@ -306,21 +306,32 @@ final class TextRowsView: RowsView, Findable, NSMenuItemValidation {
         step(a.row)
     }
 
+    // MARK: Test support
+
+    var testReady: Bool { rowCount > 0 && chunks[0] != nil }
+
+    /// A point inside the given character cell, for synthesised mouse events.
+    func testPoint(row: Int, col: Int) -> NSPoint {
+        NSPoint(x: gutter + pad - xOffset + (CGFloat(col) + 0.3) * charWidth,
+                y: CGFloat(Double(row) - top) * rowHeight + rowHeight / 2)
+    }
+
     // MARK: Find
 
     func find(_ query: String, backwards: Bool) {
         guard !query.isEmpty else { return }
-        if query != lastQuery {
-            lastQuery = query
-            lastMatch = nil
-        }
-        search(query, backwards: backwards, wrapped: false)
+        // A new term continues from the previous match rather than jumping back to the top.
+        let fresh = query != lastQuery
+        lastQuery = query
+        search(query, backwards: backwards, wrapped: false, fresh: fresh)
     }
 
-    private func search(_ query: String, backwards: Bool, wrapped: Bool) {
+    private func search(_ query: String, backwards: Bool, wrapped: Bool, fresh: Bool = false) {
         let from: Int64
         if wrapped || lastMatch == nil {
             from = backwards ? fileSize : 0
+        } else if fresh, !backwards {
+            from = lastMatch!
         } else {
             from = lastMatch! + (backwards ? -1 : 1)
         }

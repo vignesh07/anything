@@ -143,7 +143,10 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTo
         statusLabel.stringValue = "Not rendered  ·  Nothing from this file has reached the web engine"
     }
 
-    @objc private func renderOnce() {
+    // Test support
+    var testContent: NSView? { content }
+
+    @objc func renderOnce() {
         webAllowedOnce = true
         show(.preview)
     }
@@ -262,6 +265,10 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTo
                 "exclamationmark.shield", "This file keeps crashing the renderer",
                 "The crash was contained in the sandbox. Nothing outside it was affected.")
         }
+        // macOS waits several seconds before restarting a crashed helper. Say so, rather than
+        // leaving a window that looks alive but cannot load anything; `load` replaces this.
+        showMessage("arrow.clockwise", "Restarting the renderer",
+                    "It stopped while reading a file. The crash stayed inside the sandbox, and this window will reload by itself in a few seconds.")
         load()
     }
 

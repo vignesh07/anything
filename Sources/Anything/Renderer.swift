@@ -45,6 +45,9 @@ enum WebRendering: String {
     }
 }
 
+/// Where copies go. The interaction test swaps in a private pasteboard so it never touches the user's.
+var clipboard = NSPasteboard.general
+
 protocol Findable: AnyObject {
     func find(_ query: String, backwards: Bool)
 }

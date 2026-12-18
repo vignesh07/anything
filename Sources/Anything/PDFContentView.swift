@@ -245,7 +245,16 @@ final class PDFContentView: NSView, Findable, NSMenuItemValidation {
         return Pos(page: page, index: x > text.rects[best].midX ? best + 1 : best)
     }
 
-    private func mouse(_ event: NSEvent, down: Bool) {
+    // Test support
+    func testHasText(_ page: Int) -> Bool { texts[page] != nil }
+
+    /// Window coordinates of the middle of a character, for synthesised mouse events.
+    func testWindowPoint(page: Int, index: Int) -> NSPoint? {
+        guard let r = texts[page]?.rects[safe: index] else { return nil }
+        return canvas.convert(NSPoint(x: frames[page].minX + r.midX - 0.5, y: frames[page].minY + r.midY), to: nil)
+    }
+
+    func mouse(_ event: NSEvent, down: Bool) {
         let pos = position(at: canvas.convert(event.locationInWindow, from: nil))
         if down {
             window?.makeFirstResponder(self)
@@ -337,8 +346,8 @@ final class PDFContentView: NSView, Findable, NSMenuItemValidation {
                     out += "\n"
                     step(page + 1)
                 } else {
-                    NSPasteboard.general.clearContents()
-                    NSPasteboard.general.setString(out, forType: .string)
+                    clipboard.clearContents()
+                    clipboard.setString(out, forType: .string)
                 }
             }
             if let cached = texts[page] { take(cached) } else { fetchText(page, take) }

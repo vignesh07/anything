@@ -63,6 +63,8 @@ final class MarkdownContentView: NSView, NSTextViewDelegate {
         text.textContainerInset = NSSize(width: max(32, (bounds.width - Self.readingWidth) / 2), height: 32)
     }
 
+    var testString: String { text.string }
+
     func textView(_ textView: NSTextView, clickedOnLink link: Any, at charIndex: Int) -> Bool {
         confirmOpen(link: link as? String ?? (link as? URL)?.absoluteString ?? "", in: window)
         return true
