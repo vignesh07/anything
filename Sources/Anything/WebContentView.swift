@@ -79,8 +79,17 @@ final class WebContentView: NSView, WKNavigationDelegate {
                 if let chunk, !chunk.isEmpty, Int64(buffer.count) < self.fileSize {
                     return self.fetch(offset: Int64(buffer.count), into: buffer)
                 }
-                self.web?.load(buffer, mimeType: self.svg ? "image/svg+xml" : "text/html",
-                               characterEncodingName: "utf-8", baseURL: URL(string: "about:blank")!)
+                if self.svg {
+                    // An SVG shown through <img> cannot run scripts or load anything, whatever it
+                    // contains: a fourth lock on top of the other three, and it centres properly.
+                    let page = "<!doctype html><meta name=color-scheme content='light dark'><style>html,body{height:100%;margin:0}"
+                        + "body{display:flex;align-items:center;justify-content:center}img{max-width:92%;max-height:92%}</style>"
+                        + "<img src='data:image/svg+xml;base64,\(buffer.base64EncodedString())'>"
+                    self.web?.loadHTMLString(page, baseURL: URL(string: "about:blank")!)
+                } else {
+                    self.web?.load(buffer, mimeType: "text/html", characterEncodingName: "utf-8",
+                                   baseURL: URL(string: "about:blank")!)
+                }
                 self.status("JavaScript off  ·  Network blocked  ·  Links ask before opening")
             }
         }

@@ -74,6 +74,7 @@ final class MarkdownContentView: NSView, NSTextViewDelegate {
         let mono = NSFont.monospacedSystemFont(ofSize: 13, weight: .regular)
         let headingSizes: [CGFloat] = [30, 24, 20, 17, 15, 14]
         var lastLeaf: Int?, lastItem: Int?, lastRow: Int?
+        var codePanel = NSTextBlock()
         var style = NSParagraphStyle()
 
         for run in runs {
@@ -114,6 +115,14 @@ final class MarkdownContentView: NSView, NSTextViewDelegate {
                 }
                 if quoteDepth > 0 || inCode { p.paragraphSpacingBefore = 6 }
                 if inCode {
+                    // Every line of one code block shares a text block, which draws a single panel.
+                    codePanel = NSTextBlock()
+                    codePanel.backgroundColor = .unemphasizedSelectedTextBackgroundColor
+                    codePanel.setContentWidth(100, type: .percentageValueType)
+                    codePanel.setWidth(12, type: .absoluteValueType, for: .padding)
+                    codePanel.setWidth(6, type: .absoluteValueType, for: .margin, edge: .minY)
+                    codePanel.setWidth(10, type: .absoluteValueType, for: .margin, edge: .maxY)
+                    p.textBlocks = [codePanel]
                     p.lineSpacing = 2
                     p.paragraphSpacing = 0
                     p.headIndent = indent + 14
@@ -138,7 +147,7 @@ final class MarkdownContentView: NSView, NSTextViewDelegate {
                 .font: font, .paragraphStyle: style,
                 .foregroundColor: quoteDepth > 0 || run.image ? NSColor.secondaryLabelColor : NSColor.labelColor,
             ]
-            if run.code || inCode { attrs[.backgroundColor] = NSColor.unemphasizedSelectedTextBackgroundColor }
+            if run.code, !inCode { attrs[.backgroundColor] = NSColor.unemphasizedSelectedTextBackgroundColor }
             if run.strike { attrs[.strikethroughStyle] = NSUnderlineStyle.single.rawValue }
             if let link = run.link {
                 attrs[.link] = link
@@ -160,7 +169,7 @@ final class MarkdownContentView: NSView, NSTextViewDelegate {
                 for (i, line) in lines.enumerated() {
                     var a = attrs
                     let p = (i == 0 ? style : inner).mutableCopy() as! NSMutableParagraphStyle
-                    p.paragraphSpacing = i == lines.count - 1 ? 11 : 0
+                    p.paragraphSpacing = 0
                     a[.paragraphStyle] = p
                     out.append(NSAttributedString(string: line + (i == lines.count - 1 ? "" : "\n"), attributes: a))
                 }

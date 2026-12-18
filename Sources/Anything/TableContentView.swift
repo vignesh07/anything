@@ -25,6 +25,8 @@ final class GridRows: RowsView, NSMenuItemValidation {
     private var anchor: Cell?
     private var head: Cell?
     private var lastQuery = ""
+    /// Column whose right edge is being dragged, and where the drag began.
+    private var resizing: (col: Int, startX: CGFloat, startWidth: CGFloat)?
     /// A search asked for before any rows were known; run once they are.
     private var waitingFind: (query: String, backwards: Bool)?
     var selectionChanged: ((String?) -> Void)?
@@ -257,14 +259,62 @@ final class GridRows: RowsView, NSMenuItemValidation {
         selectionChanged?("\(Self.letters(h.col))\(h.row + 1): \(value.count > 200 ? String(value.prefix(200)) + "…" : value)")
     }
 
+    /// The column whose right edge is within reach of `p`, if `p` is in the header.
+    private func edge(at p: NSPoint) -> Int? {
+        guard p.y < topInset, p.x > gutter, edges.count == columns + 1 else { return nil }
+        let x = p.x - gutter + xOffset
+        return (0..<columns).first { abs(edges[$0 + 1] - x) <= 4 }
+    }
+
+    private func setWidth(_ w: CGFloat, column c: Int) {
+        widths[c] = min(max(w, 36), 1200)
+        edges = widths.reduce(into: [0]) { $0.append($0.last! + $1) }
+        contentWidth = gutter + (edges.last ?? 0)
+        window?.invalidateCursorRects(for: self)
+        needsDisplay = true
+    }
+
+    /// Width that fits the column's title and the rows currently loaded around the viewport.
+    private func fittedWidth(_ c: Int) -> CGFloat {
+        var w = (title(c) as NSString).size(withAttributes: [.font: headFont]).width
+        forEachVisibleRow { r, _ in
+            if let cells = record(r + offset), c < cells.count {
+                w = max(w, (String(cells[c].prefix(400)) as NSString).size(withAttributes: [.font: cellFont]).width)
+            }
+        }
+        return w + 22
+    }
+
+    override func resetCursorRects() {
+        guard edges.count == columns + 1 else { return }
+        for c in 0..<columns {
+            let x = gutter - xOffset + edges[c + 1]
+            if x > gutter, x < bounds.width {
+                addCursorRect(NSRect(x: x - 4, y: 0, width: 8, height: topInset), cursor: .resizeLeftRight)
+            }
+        }
+    }
+
+    override func didScroll() { window?.invalidateCursorRects(for: self) }
+
     override func mouseDown(with event: NSEvent) {
         window?.makeFirstResponder(self)
+        let point = convert(event.locationInWindow, from: nil)
+        if let c = edge(at: point) {
+            // Double-click a column edge to fit its contents, as in any spreadsheet.
+            if event.clickCount == 2 { return setWidth(fittedWidth(c), column: c) }
+            resizing = (c, point.x, widths[c])
+            return
+        }
         let c = cell(at: convert(event.locationInWindow, from: nil))
         select(event.modifierFlags.contains(.shift) ? anchor ?? c : c, c)
     }
 
+    override func mouseUp(with event: NSEvent) { resizing = nil }
+
     override func mouseDragged(with event: NSEvent) {
         let p = convert(event.locationInWindow, from: nil)
+        if let r = resizing { return setWidth(r.startWidth + p.x - r.startX, column: r.col) }
         if p.y < topInset { scroll(toTop: top - 1) }
         if p.y > bounds.height { scroll(toTop: top + 1) }
         if let c = cell(at: NSPoint(x: p.x, y: min(max(p.y, topInset), bounds.height - 1))) { select(anchor, c) }

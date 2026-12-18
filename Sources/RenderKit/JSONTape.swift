@@ -40,7 +40,20 @@ final class JSONTape {
         let b = file.base, n = file.size
         // A UTF-8 byte-order mark may precede the document.
         if i == 0, n >= 3, b[0] == 0xEF, b[1] == 0xBB, b[2] == 0xBF { i = 3 }
-        while i < n, b[i] == 0x20 || b[i] == 0x0A || b[i] == 0x0D || b[i] == 0x09 { i += 1 }
+        while i < n {
+            if b[i] == 0x20 || b[i] == 0x0A || b[i] == 0x0D || b[i] == 0x09 {
+                i += 1
+            } else if b[i] == 0x2F, i + 1 < n, b[i + 1] == 0x2F {
+                // Config files are often JSON with comments; skip them rather than refuse the file.
+                while i < n, b[i] != 0x0A { i += 1 }
+            } else if b[i] == 0x2F, i + 1 < n, b[i + 1] == 0x2A {
+                i += 2
+                while i + 1 < n, !(b[i] == 0x2A && b[i + 1] == 0x2F) { i += 1 }
+                i = min(n, i + 2)
+            } else {
+                break
+            }
+        }
     }
 
     private func skipString() -> Bool {

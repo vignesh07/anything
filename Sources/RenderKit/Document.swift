@@ -75,7 +75,7 @@ public final class Document {
             if ["html", "htm", "xhtml"].contains(ext), file.size <= 32 << 20 { info.preview = "html" }
             if ext == "svg", file.size <= 32 << 20 { info.preview = "svg" }
             if ["csv", "tsv", "tab"].contains(ext) { info.preview = "table" }
-            if ["json", "geojson", "webmanifest"].contains(ext), file.size <= JSONTape.maxBytes { info.preview = "json" }
+            if ["json", "jsonc", "geojson", "webmanifest"].contains(ext), file.size <= JSONTape.maxBytes { info.preview = "json" }
         } else if kind == "archive" {
             let ext = (name as NSString).pathExtension.lowercased()
             if ["xlsx", "xlsm", "xltx"].contains(ext), Zip.items(file).contains(where: { $0.name == "xl/workbook.xml" }) {
