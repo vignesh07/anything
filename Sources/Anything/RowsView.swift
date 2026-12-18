@@ -1,0 +1,138 @@
+import AppKit
+
+/// A virtual list of fixed-height monospaced rows. It owns its scroll position
+/// instead of living in an NSScrollView, so a file with a billion rows scrolls
+/// exactly like one with ten: only the visible rows ever exist.
+class RowsView: NSView {
+    var font = NSFont.monospacedSystemFont(ofSize: 12, weight: .regular) {
+        didSet { updateMetrics() }
+    }
+    private(set) var rowHeight: CGFloat = 16
+    private(set) var charWidth: CGFloat = 7
+    var rowCount = 0 {
+        didSet {
+            guard rowCount != oldValue else { return }
+            scroll(toTop: top)
+        }
+    }
+    private(set) var top: Double = 0
+    private(set) var xOffset: CGFloat = 0
+    /// Width of the widest row seen so far; bounds horizontal scrolling.
+    var contentWidth: CGFloat = 0
+    private let scroller = NSScroller(frame: NSRect(x: 0, y: 0, width: 16, height: 200))
+
+    override var isFlipped: Bool { true }
+    override var acceptsFirstResponder: Bool { true }
+    override var isOpaque: Bool { true }
+
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        scroller.scrollerStyle = .overlay
+        scroller.knobStyle = .default
+        scroller.target = self
+        scroller.action = #selector(scrollerMoved)
+        addSubview(scroller)
+        updateMetrics()
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    private func updateMetrics() {
+        rowHeight = ceil(font.ascender - font.descender + font.leading) + 3
+        charWidth = ("0" as NSString).size(withAttributes: [.font: font]).width
+        scroll(toTop: top)
+    }
+
+    var visibleRows: Int { max(1, Int(bounds.height / rowHeight)) }
+
+    private var maxTop: Double {
+        rowCount <= visibleRows ? 0 : Double(rowCount - visibleRows + 2)
+    }
+
+    func scroll(toTop newTop: Double, x: CGFloat? = nil) {
+        top = min(max(0, newTop), maxTop)
+        if let x { xOffset = min(max(0, x), max(0, contentWidth - bounds.width + 48)) }
+        scroller.isHidden = maxTop == 0
+        scroller.knobProportion = CGFloat(min(1, Double(visibleRows) / Double(max(rowCount, 1))))
+        scroller.doubleValue = maxTop > 0 ? top / maxTop : 0
+        needsDisplay = true
+        didScroll()
+    }
+
+    /// Hook for subclasses to refresh their status text.
+    func didScroll() {}
+
+    func reveal(row: Int) {
+        if Double(row) < top || Double(row) > top + Double(visibleRows) - 2 {
+            scroll(toTop: Double(row) - Double(visibleRows) / 3)
+        } else {
+            needsDisplay = true
+        }
+    }
+
+    override func layout() {
+        super.layout()
+        let w = NSScroller.scrollerWidth(for: .regular, scrollerStyle: .overlay)
+        scroller.frame = NSRect(x: bounds.maxX - w, y: 0, width: w, height: bounds.height)
+        scroll(toTop: top, x: xOffset)
+    }
+
+    override func scrollWheel(with event: NSEvent) {
+        var dy = event.scrollingDeltaY, dx = event.scrollingDeltaX
+        if !event.hasPreciseScrollingDeltas {
+            dy *= rowHeight
+            dx *= charWidth * 4
+        }
+        if event.modifierFlags.contains(.shift), dx == 0 {
+            dx = dy
+            dy = 0
+        }
+        scroll(toTop: top - Double(dy / rowHeight), x: xOffset - dx)
+    }
+
+    @objc private func scrollerMoved() {
+        let page = Double(visibleRows - 1)
+        switch scroller.hitPart {
+        case .knob, .knobSlot: scroll(toTop: scroller.doubleValue * maxTop)
+        case .decrementPage: scroll(toTop: top - page)
+        case .incrementPage: scroll(toTop: top + page)
+        default: break
+        }
+    }
+
+    override func keyDown(with event: NSEvent) {
+        let page = Double(visibleRows - 1)
+        let command = event.modifierFlags.contains(.command)
+        switch event.keyCode {
+        case 125: scroll(toTop: command ? maxTop : top + 1)
+        case 126: scroll(toTop: command ? 0 : top - 1)
+        case 123: scroll(toTop: top, x: xOffset - charWidth * 8)
+        case 124: scroll(toTop: top, x: xOffset + charWidth * 8)
+        case 121: scroll(toTop: top + page)
+        case 116: scroll(toTop: top - page)
+        case 115: scroll(toTop: 0)
+        case 119: scroll(toTop: maxTop)
+        case 49: scroll(toTop: event.modifierFlags.contains(.shift) ? top - page : top + page)
+        default: super.keyDown(with: event)
+        }
+    }
+
+    /// Calls `body(row, y)` for each row intersecting the view.
+    func forEachVisibleRow(_ body: (Int, CGFloat) -> Void) {
+        let first = Int(top)
+        let offset = -CGFloat(top - Double(first)) * rowHeight
+        let n = Int(ceil(bounds.height / rowHeight)) + 1
+        for i in 0..<n where first + i < rowCount {
+            body(first + i, offset + CGFloat(i) * rowHeight)
+        }
+    }
+
+    @objc func zoomIn(_ sender: Any?) { resize(by: 1) }
+    @objc func zoomOut(_ sender: Any?) { resize(by: -1) }
+    @objc func zoomActual(_ sender: Any?) { resize(by: 12 - font.pointSize) }
+
+    private func resize(by delta: CGFloat) {
+        let size = min(40, max(8, font.pointSize + delta))
+        font = NSFont.monospacedSystemFont(ofSize: size, weight: .regular)
+    }
+}

@@ -1,0 +1,307 @@
+import AppKit
+import Shared
+
+/// Text of any size. Rows are fetched from the renderer in chunks as they
+/// scroll into view; the app never holds more than a few thousand of them.
+final class TextRowsView: RowsView, Findable, NSMenuItemValidation {
+    struct Pos: Comparable {
+        var row: Int
+        var col: Int
+        static func < (a: Pos, b: Pos) -> Bool { (a.row, a.col) < (b.row, b.col) }
+    }
+
+    private struct Chunk {
+        var rows: [String]
+        var lines: [Int]
+    }
+
+    private static let chunkRows = 256
+    private static let tab = "    "
+
+    private let doc: Int
+    private let fileSize: Int64
+    private let status: (String) -> Void
+    private var chunks: [Int: Chunk] = [:]
+    private var pending = Set<Int>()
+    private var lineCount = 0
+    private var indexed: Int64 = 0
+    private var done = false
+    private var anchor: Pos?
+    private var head: Pos?
+    private var maxColumns = 0
+    private var lastQuery = ""
+    private var lastMatch: Int64?
+    private var notice: String?
+    private let pad: CGFloat = 10
+
+    init(doc: Int, fileSize: Int64, status: @escaping (String) -> Void) {
+        self.doc = doc
+        self.fileSize = fileSize
+        self.status = status
+        super.init(frame: .zero)
+        poll()
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    private var gutter: CGFloat {
+        CGFloat(max(3, String(max(lineCount, 1)).count)) * charWidth + pad * 2
+    }
+
+    // MARK: Data
+
+    private func poll() {
+        Renderer.shared.proxy.textStatus(doc) { [weak self] rows, lines, bytes, done in
+            DispatchQueue.main.async {
+                guard let self else { return }
+                if rows != self.rowCount {
+                    // Chunks fetched while indexing may be short; refetch those.
+                    self.chunks = self.chunks.filter { $0.value.rows.count == Self.chunkRows }
+                }
+                self.lineCount = lines
+                self.indexed = bytes
+                self.done = done
+                self.rowCount = rows
+                self.needsDisplay = true
+                self.report()
+                if !done {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { [weak self] in self?.poll() }
+                }
+            }
+        }
+    }
+
+    private func row(_ r: Int) -> (text: String, line: Int)? {
+        let c = r / Self.chunkRows, i = r % Self.chunkRows
+        if let chunk = chunks[c], i < chunk.rows.count { return (chunk.rows[i], chunk.lines[i]) }
+        fetch(c)
+        return nil
+    }
+
+    private func fetch(_ c: Int) {
+        guard !pending.contains(c) else { return }
+        pending.insert(c)
+        Renderer.shared.proxy.textRows(doc, start: c * Self.chunkRows, count: Self.chunkRows) { [weak self] rows, lines in
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.pending.remove(c)
+                guard rows.count == lines.count, !rows.isEmpty else { return }
+                self.chunks[c] = Chunk(rows: rows, lines: lines)
+                if self.chunks.count > 64 {
+                    let here = Int(self.top) / Self.chunkRows
+                    let far = self.chunks.keys.sorted { abs($0 - here) > abs($1 - here) }.prefix(24)
+                    far.forEach { self.chunks[$0] = nil }
+                }
+                self.needsDisplay = true
+                self.report()
+            }
+        }
+    }
+
+    private func report() {
+        var parts: [String] = []
+        if let notice { parts.append(notice) }
+        if let line = chunks[Int(top) / Self.chunkRows]?.lines[safe: Int(top) % Self.chunkRows], line > 0 {
+            parts.append("Line \(grouped(line))")
+        }
+        parts.append("\(grouped(lineCount)) \(lineCount == 1 ? "line" : "lines")")
+        if !done, fileSize > 0 { parts.append("Indexing \(Int(indexed * 100 / fileSize))%") }
+        status(parts.joined(separator: "  ·  "))
+    }
+
+    override func didScroll() { report() }
+
+    // MARK: Drawing
+
+    private func display(_ s: String) -> String {
+        s.contains("\t") ? s.replacingOccurrences(of: "\t", with: Self.tab) : s
+    }
+
+    private func line(_ s: String) -> CTLine {
+        CTLineCreateWithAttributedString(NSAttributedString(string: display(s), attributes: [.font: font]))
+    }
+
+    /// Tabs draw as four cells, so display and source columns differ.
+    private func displayIndex(_ s: String, _ col: Int) -> Int {
+        var d = 0
+        for (i, u) in s.utf16.enumerated() {
+            if i >= col { break }
+            d += u == 9 ? 4 : 1
+        }
+        return d
+    }
+
+    private func sourceIndex(_ s: String, _ display: Int) -> Int {
+        var d = 0
+        for (i, u) in s.utf16.enumerated() {
+            let w = u == 9 ? 4 : 1
+            if d + w > display { return i }
+            d += w
+        }
+        return s.utf16.count
+    }
+
+    private func x(_ s: String, _ col: Int) -> CGFloat {
+        CTLineGetOffsetForStringIndex(line(s), displayIndex(s, col), nil)
+    }
+
+    private var selection: (Pos, Pos)? {
+        guard let a = anchor, let h = head, a != h else { return nil }
+        return a < h ? (a, h) : (h, a)
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        NSColor.textBackgroundColor.setFill()
+        bounds.fill()
+        let textX = gutter + pad - xOffset
+        let attrs: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: NSColor.labelColor]
+        let sel = selection
+        var numbers: [(Int, CGFloat)] = []
+
+        forEachVisibleRow { r, y in
+            guard let (text, lineNumber) = row(r) else { return }
+            let shown = display(text)
+            maxColumns = max(maxColumns, shown.utf16.count)
+            if let (a, b) = sel, r >= a.row, r <= b.row {
+                let x0 = r == a.row ? x(text, a.col) : 0
+                let x1 = r == b.row ? x(text, b.col) : CGFloat(shown.utf16.count + 1) * charWidth
+                NSColor.selectedTextBackgroundColor.setFill()
+                NSRect(x: textX + x0, y: y, width: max(x1 - x0, 0), height: rowHeight).fill()
+            }
+            NSAttributedString(string: shown, attributes: attrs).draw(at: NSPoint(x: textX, y: y + 1))
+            if lineNumber > 0 { numbers.append((lineNumber, y)) }
+        }
+        contentWidth = gutter + pad * 2 + CGFloat(maxColumns) * charWidth
+
+        // The gutter is painted last so horizontally scrolled text slides under it.
+        NSColor.textBackgroundColor.setFill()
+        NSRect(x: 0, y: 0, width: gutter, height: bounds.height).fill()
+        NSColor.separatorColor.setFill()
+        NSRect(x: gutter - 1, y: 0, width: 1, height: bounds.height).fill()
+        let numberAttrs: [NSAttributedString.Key: Any] = [
+            .font: NSFont.monospacedDigitSystemFont(ofSize: font.pointSize - 1, weight: .regular),
+            .foregroundColor: NSColor.tertiaryLabelColor,
+        ]
+        for (n, y) in numbers {
+            let s = NSAttributedString(string: String(n), attributes: numberAttrs)
+            s.draw(at: NSPoint(x: gutter - pad - s.size().width, y: y + 1.5))
+        }
+    }
+
+    // MARK: Selection
+
+    private func position(at p: NSPoint) -> Pos {
+        guard rowCount > 0 else { return Pos(row: 0, col: 0) }
+        let r = min(max(0, Int(top + Double(p.y / rowHeight))), rowCount - 1)
+        guard let (text, _) = row(r) else { return Pos(row: r, col: 0) }
+        let shown = CTLineGetStringIndexForPosition(line(text), CGPoint(x: p.x - gutter - pad + xOffset, y: 0))
+        return Pos(row: r, col: sourceIndex(text, max(0, shown)))
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        window?.makeFirstResponder(self)
+        let p = position(at: convert(event.locationInWindow, from: nil))
+        if event.modifierFlags.contains(.shift), anchor != nil {
+            head = p
+        } else {
+            anchor = p
+            head = p
+        }
+        needsDisplay = true
+    }
+
+    override func mouseDragged(with event: NSEvent) {
+        let point = convert(event.locationInWindow, from: nil)
+        if point.y < 0 { scroll(toTop: top - 1) }
+        if point.y > bounds.height { scroll(toTop: top + 1) }
+        head = position(at: point)
+        needsDisplay = true
+    }
+
+    @objc override func selectAll(_ sender: Any?) {
+        guard rowCount > 0 else { return }
+        anchor = Pos(row: 0, col: 0)
+        head = Pos(row: rowCount - 1, col: Int.max / 2)
+        needsDisplay = true
+    }
+
+    func validateMenuItem(_ item: NSMenuItem) -> Bool {
+        item.action == #selector(copy(_:)) ? selection != nil : true
+    }
+
+    /// Copies the selection by streaming rows from the renderer; rows that
+    /// continue a long line are rejoined so the clipboard matches the file.
+    @objc func copy(_ sender: Any?) {
+        guard let (a, b) = selection else { return }
+        guard b.row - a.row < 2_000_000 else {
+            NSSound.beep()
+            notice = "Selection is too large to copy"
+            return report()
+        }
+        var out = ""
+        func step(_ from: Int) {
+            let n = min(20_000, b.row - from + 1)
+            Renderer.shared.proxy.textRows(doc, start: from, count: n) { [weak self] rows, lines in
+                DispatchQueue.main.async {
+                    guard self != nil, rows.count == lines.count else { return }
+                    for (i, text) in rows.enumerated() {
+                        let r = from + i
+                        if r > a.row, lines[i] != 0 { out += "\n" }
+                        let ns = text as NSString
+                        let lo = r == a.row ? min(a.col, ns.length) : 0
+                        let hi = r == b.row ? min(b.col, ns.length) : ns.length
+                        out += ns.substring(with: NSRange(location: lo, length: max(0, hi - lo)))
+                    }
+                    if rows.isEmpty || from + rows.count > b.row {
+                        NSPasteboard.general.clearContents()
+                        NSPasteboard.general.setString(out, forType: .string)
+                    } else {
+                        step(from + rows.count)
+                    }
+                }
+            }
+        }
+        step(a.row)
+    }
+
+    // MARK: Find
+
+    func find(_ query: String, backwards: Bool) {
+        guard !query.isEmpty else { return }
+        if query != lastQuery {
+            lastQuery = query
+            lastMatch = nil
+        }
+        search(query, backwards: backwards, wrapped: false)
+    }
+
+    private func search(_ query: String, backwards: Bool, wrapped: Bool) {
+        let from: Int64
+        if wrapped || lastMatch == nil {
+            from = backwards ? fileSize : 0
+        } else {
+            from = lastMatch! + (backwards ? -1 : 1)
+        }
+        Renderer.shared.proxy.find(doc, needle: Data(query.utf8), from: from, backwards: backwards) { [weak self] offset, row, col, length in
+            DispatchQueue.main.async {
+                guard let self, query == self.lastQuery else { return }
+                if offset < 0 {
+                    if !wrapped, self.lastMatch != nil { return self.search(query, backwards: backwards, wrapped: true) }
+                    NSSound.beep()
+                    self.notice = "No matches for “\(query)”"
+                    return self.report()
+                }
+                self.notice = wrapped ? "Search wrapped" : nil
+                self.lastMatch = offset
+                self.anchor = Pos(row: row, col: col)
+                self.head = Pos(row: row, col: col + length)
+                self.reveal(row: row)
+                self.report()
+            }
+        }
+    }
+}
+
+extension Array {
+    subscript(safe i: Int) -> Element? { indices.contains(i) ? self[i] : nil }
+}
