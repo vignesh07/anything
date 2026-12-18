@@ -92,6 +92,8 @@ enum Zip {
         let at = item.localHeader + 30 + nameLen + extraLen
         guard item.compressedSize >= 0, at >= 0, at <= f.size, item.compressedSize <= f.size - at else { return nil }
         if item.method == 0 { return f.data(offset: at, count: min(item.compressedSize, limit)) }
+        // An empty file can be stored "deflated"; there is nothing to inflate.
+        if item.size == 0 { return Data() }
         guard item.method == 8, item.size >= 0, item.size <= limit, item.compressedSize > 0 else { return nil }
         let capacity = max(item.size, 1)
         var out = Data(count: capacity)

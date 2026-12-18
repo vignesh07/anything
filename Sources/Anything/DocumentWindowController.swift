@@ -189,6 +189,13 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTo
     var testSidebar: FolderSidebar? { sidebar }
     var testAfterSend: (() -> Void)?
     var testCanGoBack: Bool { !backStack.isEmpty }
+    var testKeptCount: Int { kept.count }
+
+    /// Closes the documents kept open for quick return, so a test can count what is truly in use.
+    func testDropKept() {
+        kept.forEach { Renderer.shared.proxy.close($0.id) }
+        kept = []
+    }
     var testDocument: Int { docID }
 
     /// Seconds since this process was created, from the kernel's own record of when that was.
@@ -224,76 +231,119 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTo
 
     // MARK: Loading
 
+    /// Documents this window recently showed, still open in the renderer, most recent last.
+    /// Going Back or Forward, or stepping around inside an archive, reuses them instead of
+    /// reopening the file and re-extracting every archive on the way down.
+    private struct Kept {
+        let location: Location
+        let id: Int
+        let info: DocInfo
+    }
+
+    private var kept: [Kept] = []
+    private static let keptLimit = 3
+
+    private func keep(_ entry: Kept) {
+        guard !kept.contains(where: { $0.id == entry.id }) else { return }
+        kept.append(entry)
+        while kept.count > Self.keptLimit { Renderer.shared.proxy.close(kept.removeFirst().id) }
+    }
+
     private func load() {
         generation += 1
         let gen = generation
         docID = 0
-        var isDirectory: ObjCBool = false
-        guard FileManager.default.fileExists(atPath: url.path, isDirectory: &isDirectory) else {
-            return showMessage("questionmark.folder", "File not found", url.path)
+        // Already open from a moment ago: show it again without touching the disk.
+        if let i = kept.firstIndex(where: { $0.location == location }) {
+            let hit = kept.remove(at: i)
+            return finish(hit.id, hit.info)
         }
-        if isDirectory.boolValue {
-            // A folder is listed by the app; nothing in it is opened until asked for.
-            // The first folder opened becomes the root of a browser: tree on the left, selection on the right.
-            if sidebar == nil { attachSidebar(root: url) }
-            let status: (String) -> Void = { [weak self] in self?.statusLabel.stringValue = $0 }
-            let listing = FolderContentView(url: url, status: status)
-            listing.onOpen = { [weak self] target in self?.navigate(to: target) }
-            install(listing)
-            window?.subtitle = "Folder"
-            showTier(web: false)
-            modeControl.selectedSegment = -1
-            for i in 0..<3 { modeControl.setEnabled(false, forSegment: i) }
-            return
+        // Inside an archive that is still open: continue from the deepest level already in hand.
+        let ancestors = kept.filter {
+            $0.location.url == url && $0.info.kind == "archive" && $0.location.members.count < location.members.count
+                && Array(location.members.prefix($0.location.members.count)) == $0.location.members
         }
-        // A cloud file that is not on this Mac yet downloads when opened, possibly gigabytes.
-        // Browsing past one must not trigger that, so it waits for an explicit click.
-        var st = stat()
-        if stat(url.path, &st) == 0, st.st_flags & UInt32(SF_DATALESS) != 0, downloadApproved != url {
-            let button = NSButton(title: "Download and Open", target: self, action: #selector(approveDownload))
-            button.bezelStyle = .rounded
-            button.controlSize = .large
-            install(MessageView(symbol: "icloud.and.arrow.down", title: "This file is in the cloud",
-                                detail: "It has not been downloaded to this Mac. Opening it will fetch \(byteString(Int64(st.st_size))).",
-                                buttons: [button]))
-            window?.subtitle = "Not downloaded"
-            statusLabel.stringValue = ""
-            for i in 0..<3 { modeControl.setEnabled(false, forSegment: i) }
-            return
+        if let nearest = ancestors.max(by: { $0.location.members.count < $1.location.members.count }) {
+            return arrive(nearest.id, nearest.info, depth: nearest.location.members.count, gen: gen)
         }
-        // Opening can block (a slow disk, a network volume, a download), so it never happens on the main thread.
+        // Everything that touches the file system happens off the main thread: on a stalled
+        // network share even asking whether a file exists can block for a long time.
         let target = url
+        let approved = downloadApproved == url
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            let result = Result { try FileHandle(forReadingFrom: target) }
+            var st = stat()
+            let exists = stat(target.path, &st) == 0
+            let isFolder = exists && (st.st_mode & S_IFMT) == S_IFDIR
+            // A cloud file that is not on this Mac yet downloads when opened, possibly gigabytes.
+            // Browsing past one must not trigger that, so it waits for an explicit click.
+            let cloudOnly = exists && st.st_flags & UInt32(SF_DATALESS) != 0 && !approved
+            let opened: Result<FileHandle, Error>? = exists && !isFolder && !cloudOnly ? Result { try FileHandle(forReadingFrom: target) } : nil
             DispatchQueue.main.async {
                 guard let self, gen == self.generation else { return }
-                switch result {
+                if !exists { return self.showMessage("questionmark.folder", "File not found", target.path) }
+                if isFolder { return self.showFolder() }
+                if cloudOnly { return self.showCloudPrompt(bytes: Int64(st.st_size)) }
+                switch opened {
                 case .success(let handle): self.send(handle, gen: gen)
                 case .failure(let error): self.showMessage("lock", "Can’t open this file", error.localizedDescription)
+                case nil: break
                 }
             }
         }
     }
 
-    /// Steps down through any archive members on the way to the item this window shows.
-    private func arrive(_ id: Int, _ info: DocInfo, remaining: ArraySlice<String>, gen: Int) {
-        guard let next = remaining.first else { return finish(id, info) }
+    private func showFolder() {
+        // A folder is listed by the app; nothing in it is opened until asked for.
+        // The first folder opened becomes the root of a browser: tree on the left, selection on the right.
+        if sidebar == nil { attachSidebar(root: url) }
+        let status: (String) -> Void = { [weak self] in self?.statusLabel.stringValue = $0 }
+        let listing = FolderContentView(url: url, status: status)
+        listing.onOpen = { [weak self] target in self?.navigate(to: target) }
+        install(listing)
+        window?.subtitle = "Folder"
+        showTier(web: false)
+        modeControl.selectedSegment = -1
+        for i in 0..<3 { modeControl.setEnabled(false, forSegment: i) }
+    }
+
+    private func showCloudPrompt(bytes: Int64) {
+        let button = NSButton(title: "Download and Open", target: self, action: #selector(approveDownload))
+        button.bezelStyle = .rounded
+        button.controlSize = .large
+        install(MessageView(symbol: "icloud.and.arrow.down", title: "This file is in the cloud",
+                            detail: "It has not been downloaded to this Mac. Opening it will fetch \(byteString(bytes)).",
+                            buttons: [button]))
+        window?.subtitle = "Not downloaded"
+        statusLabel.stringValue = ""
+        for i in 0..<3 { modeControl.setEnabled(false, forSegment: i) }
+    }
+
+    /// Steps down through archive members to the item this window shows. `depth` is how many
+    /// members of the location the document `id` already accounts for.
+    private func arrive(_ id: Int, _ info: DocInfo, depth: Int, gen: Int) {
+        guard depth < location.members.count else { return finish(id, info) }
+        let here = Location(url: url, members: Array(location.members.prefix(depth)))
         let proxy = Renderer.shared.proxy { [weak self] in
             guard let self, gen == self.generation else { return }
             self.showMessage("exclamationmark.triangle", "The renderer stopped", "It could not open this item. The app itself is unaffected.")
         }
-        proxy.openMember(id, name: next) { [weak self] child, data, error in
+        proxy.openMember(id, name: location.members[depth]) { [weak self] child, data, error in
             DispatchQueue.main.async {
-                // The archive has done its job once its member is open.
-                Renderer.shared.proxy.close(id)
-                guard let self, gen == self.generation else {
+                guard let self else {
+                    Renderer.shared.proxy.close(id)
+                    if child != 0 { Renderer.shared.proxy.close(child) }
+                    return
+                }
+                // The archive stays open for a while: the next click is probably inside it too.
+                self.keep(Kept(location: here, id: id, info: info))
+                guard gen == self.generation else {
                     if child != 0 { Renderer.shared.proxy.close(child) }
                     return
                 }
                 guard child != 0, let data, let childInfo = try? JSONDecoder().decode(DocInfo.self, from: data) else {
                     return self.showMessage("exclamationmark.triangle", "Can’t open this item", error ?? "Unknown error")
                 }
-                self.arrive(child, childInfo, remaining: remaining.dropFirst(), gen: gen)
+                self.arrive(child, childInfo, depth: depth + 1, gen: gen)
             }
         }
     }
@@ -339,7 +389,7 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTo
                 guard id != 0, let data, let info = try? JSONDecoder().decode(DocInfo.self, from: data) else {
                     return self.showMessage("exclamationmark.triangle", "Can’t read this file", error ?? "Unknown error")
                 }
-                self.arrive(id, info, remaining: self.location.members[...], gen: gen)
+                self.arrive(id, info, depth: 0, gen: gen)
             }
         }
         // Test seam: runs once, right after the request leaves and before its reply can arrive.
@@ -367,7 +417,9 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTo
             if backStack.count > 200 { backStack.removeFirst() }
             forwardStack = []
         }
-        if docID != 0 { Renderer.shared.proxy.close(docID) }
+        // The document being left stays open briefly, so coming back to it is instant.
+        if docID != 0, let info { keep(Kept(location: location, id: docID, info: info)) }
+        docID = 0
         location = target
         info = nil
         webAllowedOnce = false
@@ -493,6 +545,8 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTo
     /// if it keeps dying so one bad file cannot spin forever.
     @objc private func rendererReset(_ note: Notification) {
         // Only windows whose file lived in the renderer that died are affected.
+        // Anything kept open in the renderer that died is gone with it.
+        if let pool = note.userInfo?["pool"] as? Int { kept.removeAll { Renderer.pool(of: $0.id) == pool } }
         guard docID != 0, note.userInfo?["pool"] as? Int == Renderer.pool(of: docID) else { return }
         recover()
     }
@@ -574,6 +628,8 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTo
     func windowWillClose(_ notification: Notification) {
         generation += 1
         if docID != 0 { Renderer.shared.proxy.close(docID) }
+        kept.forEach { Renderer.shared.proxy.close($0.id) }
+        kept = []
         NotificationCenter.default.removeObserver(self)
         Self.all.removeAll { $0 === self }
     }

@@ -167,10 +167,20 @@ public final class TextIndex {
         let checkpoints: [State]
     }
 
+    /// The first segment is small so the first screen of a file never waits for 32 MB to be
+    /// read (which matters from a cold disk, where every worker is competing for it).
+    private static let firstSegmentBytes = 256 << 10
+
+    private func bounds(_ i: Int, _ segmentBytes: Int) -> (start: Int, limit: Int) {
+        let first = min(segmentBytes, Self.firstSegmentBytes)
+        if i == 0 { return (0, min(file.size, first)) }
+        let start = first + (i - 1) * segmentBytes
+        return (min(start, file.size), min(file.size, start + segmentBytes))
+    }
+
     private func scan(segment i: Int, segmentBytes: Int) -> Scanned? {
         let base = file.base, size = file.size
-        let segStart = i * segmentBytes
-        let limit = min(size, segStart + segmentBytes)
+        let (segStart, limit) = bounds(i, segmentBytes)
         var start = 0
         if i > 0 {
             // The first line starting in this segment follows the first newline at
@@ -193,7 +203,8 @@ public final class TextIndex {
 
     private func buildParallel(segmentBytes: Int) {
         let size = file.size
-        let count = (size + segmentBytes - 1) / segmentBytes
+        let first = min(segmentBytes, Self.firstSegmentBytes)
+        let count = size <= first ? 1 : 1 + (size - first + segmentBytes - 1) / segmentBytes
         var next = 0, published = 0
         var finished: [Int: Scanned] = [:]
         var failed = false
@@ -222,7 +233,7 @@ public final class TextIndex {
                             lineCount += ready.lines
                         }
                         published += 1
-                        indexed = min(size, published * segmentBytes)
+                        indexed = bounds(published, segmentBytes).start
                     }
                     lock.unlock()
                 }
