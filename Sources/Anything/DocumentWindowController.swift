@@ -12,7 +12,12 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTo
     private static let modeItem = NSToolbarItem.Identifier("mode")
     private static let searchItem = NSToolbarItem.Identifier("search")
 
-    let url: URL
+    /// The file or folder on screen. In a folder browser this changes as you navigate.
+    private(set) var url: URL
+    private var sidebar: FolderSidebar?
+    private let sidebarHost = NSView()
+    private var sidebarWidth: NSLayoutConstraint?
+    private static let sidebarDefaultWidth: CGFloat = 240
     private var docID = 0
     private var info: DocInfo?
     private var mode = Mode.hex
@@ -79,7 +84,10 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTo
         statusLabel.textColor = .secondaryLabelColor
         statusLabel.lineBreakMode = .byTruncatingTail
         statusLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        for v in [container, bar, divider, statusLabel, shield] { v.translatesAutoresizingMaskIntoConstraints = false }
+        for v in [container, bar, divider, statusLabel, shield, sidebarHost] { v.translatesAutoresizingMaskIntoConstraints = false }
+        root.addSubview(sidebarHost)
+        let width = sidebarHost.widthAnchor.constraint(equalToConstant: 0)
+        sidebarWidth = width
         root.addSubview(container)
         root.addSubview(bar)
         bar.addSubview(divider)
@@ -87,7 +95,11 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTo
         bar.addSubview(shield)
         NSLayoutConstraint.activate([
             container.topAnchor.constraint(equalTo: root.topAnchor),
-            container.leadingAnchor.constraint(equalTo: root.leadingAnchor),
+            sidebarHost.topAnchor.constraint(equalTo: root.topAnchor),
+            sidebarHost.leadingAnchor.constraint(equalTo: root.leadingAnchor),
+            sidebarHost.bottomAnchor.constraint(equalTo: bar.topAnchor),
+            width,
+            container.leadingAnchor.constraint(equalTo: sidebarHost.trailingAnchor),
             container.trailingAnchor.constraint(equalTo: root.trailingAnchor),
             container.bottomAnchor.constraint(equalTo: bar.topAnchor),
             bar.leadingAnchor.constraint(equalTo: root.leadingAnchor),
@@ -149,6 +161,7 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTo
 
     // Test support
     var testContent: NSView? { content }
+    var testSidebar: FolderSidebar? { sidebar }
 
     /// Seconds since this process was created, from the kernel's own record of when that was.
     private static func processAge() -> Double {
@@ -193,9 +206,15 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTo
         }
         if isDirectory.boolValue {
             // A folder is listed by the app; nothing in it is opened until asked for.
+            // The first folder opened becomes the root of a browser: tree on the left, selection on the right.
+            if sidebar == nil { attachSidebar(root: url) }
             let status: (String) -> Void = { [weak self] in self?.statusLabel.stringValue = $0 }
-            install(FolderContentView(url: url, status: status))
+            let listing = FolderContentView(url: url, status: status)
+            listing.onOpen = { [weak self] target in self?.navigate(to: target) }
+            install(listing)
             window?.subtitle = "Folder"
+            showTier(web: false)
+            modeControl.selectedSegment = -1
             for i in 0..<3 { modeControl.setEnabled(false, forSegment: i) }
             return
         }
@@ -232,6 +251,37 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTo
                 }
             }
         }
+    }
+
+    private func attachSidebar(root: URL) {
+        let tree = FolderSidebar(root: root) { [weak self] target, _ in self?.navigate(to: target) }
+        tree.frame = sidebarHost.bounds
+        tree.autoresizingMask = [.width, .height]
+        sidebarHost.addSubview(tree)
+        sidebar = tree
+        sidebarWidth?.constant = Self.sidebarDefaultWidth
+    }
+
+    /// Shows another file or folder in this window, releasing the one that was open.
+    func navigate(to target: URL) {
+        guard target != url else { return }
+        if docID != 0 { Renderer.shared.proxy.close(docID) }
+        url = target
+        info = nil
+        webAllowedOnce = false
+        firstContent = nil
+        resets = []
+        window?.title = target.lastPathComponent
+        window?.representedURL = target
+        window?.tab.title = target.lastPathComponent
+        sidebar?.reveal(target)
+        load()
+    }
+
+    @objc func toggleSidebar(_ sender: Any?) {
+        guard sidebar != nil, let width = sidebarWidth else { return }
+        width.constant = width.constant > 0 ? 0 : Self.sidebarDefaultWidth
+        sidebarHost.isHidden = width.constant == 0
     }
 
     private func install(_ view: NSView) {
@@ -341,6 +391,9 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTo
     func validateMenuItem(_ item: NSMenuItem) -> Bool {
         let ready = info != nil && docID != 0
         switch item.action {
+        case #selector(toggleSidebar(_:)):
+            item.title = (sidebarWidth?.constant ?? 0) > 0 ? "Hide Sidebar" : "Show Sidebar"
+            return sidebar != nil
         case #selector(showPreview(_:)):
             item.state = mode == .preview && ready ? .on : .off
             return ready && hasPreview

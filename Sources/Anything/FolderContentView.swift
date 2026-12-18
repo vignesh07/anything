@@ -14,6 +14,8 @@ final class FolderContentView: NSView, NSTableViewDataSource, NSTableViewDelegat
     }
 
     private static let limit = 50_000
+    /// Set when this listing is part of a browser: opening an item shows it in the same window.
+    var onOpen: ((URL) -> Void)?
     private var entries: [Entry] = []
     private let table = NSTableView()
     private let scroll = NSScrollView()
@@ -81,6 +83,7 @@ final class FolderContentView: NSView, NSTableViewDataSource, NSTableViewDelegat
         let rows = table.clickedRow >= 0 && !table.selectedRowIndexes.contains(table.clickedRow)
             ? IndexSet(integer: table.clickedRow) : table.selectedRowIndexes
         let urls = rows.filter { $0 < entries.count }.map { entries[$0].url }
+        if urls.count == 1, let onOpen { return onOpen(urls[0]) }
         if !urls.isEmpty { (NSApp.delegate as? AppDelegate)?.open(Array(urls.prefix(20))) }
     }
 

@@ -23,12 +23,13 @@ the renderer, and the app tells you so and carries on.
 | MP4, MOV, M4A, MP3, WAV, AIFF, FLAC, CAF | Played inside the sandbox: the renderer decodes and sends finished frames |
 | JSON                                   | Collapsible tree with typed colours; huge arrays load a page at a time |
 | Fonts (TTF, OTF, TTC, WOFF)            | A specimen sheet: name, alphabet, numerals and sample text |
-| Folders                                | A listing; double-click any item to open it |
+| Folders                                | A browser: folder tree on the left, the selected file on the right |
 | Property lists (binary and XML)        | The same collapsible tree as JSON |
 | ZIP, tar and ZIP containers (jar, apk, epub, ipa…) | Contents listing, nothing extracted |
 | Text, code, logs, JSON, CSV…           | Syntax highlighting for ~50 languages, line numbers, selection, copy, find |
 | Everything else                        | Identified by content, shown as hex               |
 
+Files open as tabs of one window (File ▸ Open Files in Tabs turns that off).
 Any file can be switched to Text or Hex (⌘2, ⌘3). UTF-16 text and classic Mac
 line endings are converted for reading; Hex always shows the file's real bytes. Light and dark follow the
 system or can be pinned from View ▸ Appearance.

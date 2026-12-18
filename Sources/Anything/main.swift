@@ -213,6 +213,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
             item("Text", #selector(DocumentWindowController.showText(_:)), "2"),
             item("Hex", #selector(DocumentWindowController.showHex(_:)), "3"),
             .separator(),
+            item("Show Sidebar", #selector(DocumentWindowController.toggleSidebar(_:)), "s", [.command, .control]),
+            .separator(),
             item("Zoom In", #selector(RowsView.zoomIn(_:)), "+"),
             item("Zoom Out", #selector(RowsView.zoomOut(_:)), "-"),
             item("Actual Size", #selector(RowsView.zoomActual(_:)), "0"),

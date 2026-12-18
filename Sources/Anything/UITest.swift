@@ -203,6 +203,20 @@ enum UITest {
             if let f = content(folderDoc, FolderContentView.self) {
                 check("folder: lists items, folders first, numbers in natural order",
                       wait { f.testNames == ["zeta-dir", "alpha 9.txt", "alpha 10.txt", "beta.txt"] }, "names=\(main { f.testNames })")
+                // The same window is a browser: the tree mirrors the folder and drives the main pane.
+                if let tree = main({ folderDoc.testSidebar }) {
+                    check("browser: sidebar lists the folder", main { tree.testVisibleNames } == ["zeta-dir", "alpha 9.txt", "alpha 10.txt", "beta.txt"])
+                    main { tree.testSelect(named: "beta.txt") }
+                    check("browser: selecting a file shows it in the same window",
+                          content(folderDoc, TextRowsView.self) != nil && main { folderDoc.url.lastPathComponent } == "beta.txt")
+                    check("browser: no extra window was opened", main { DocumentWindowController.all.filter { $0.url.path.contains("ui-folder") }.count } == 1)
+                    main { tree.testSelect(named: "zeta-dir") }
+                    check("browser: selecting a folder lists it", content(folderDoc, FolderContentView.self) != nil)
+                    main { folderDoc.toggleSidebar(nil) }
+                    check("browser: the sidebar can be hidden", main { tree.superview?.isHidden } == true)
+                } else {
+                    check("browser: sidebar exists", false)
+                }
             } else {
                 check("folder: view loads", false)
             }
