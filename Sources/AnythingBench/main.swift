@@ -17,14 +17,19 @@ let doc = try Document(fd: fd, name: (args[1] as NSString).lastPathComponent)
 let size = doc.file.size
 print(String(format: "open            %8.2f ms", ms(t)))
 
-// Touch every page once so later numbers measure the algorithm, not the disk.
-t = Date()
-var sum: UInt64 = 0
-var o = 0
-while o < size { sum &+= UInt64(doc.file.base[o]); o += 16384 }
-print(String(format: "page-in         %8.0f ms   (checksum %llu)", ms(t), sum))
+// Normally every page is touched once first, so later numbers measure the algorithm and not
+// the disk. With ANYTHING_COLD set that is skipped: the first index pass then reads from disk.
+if ProcessInfo.processInfo.environment["ANYTHING_COLD"] == nil {
+    t = Date()
+    var sum: UInt64 = 0
+    var o = 0
+    while o < size { sum &+= UInt64(doc.file.base[o]); o += 16384 }
+    print(String(format: "page-in         %8.0f ms   (checksum %llu)", ms(t), sum))
+}
 
-for pass in 1...3 {
+// ANYTHING_ONLY=find skips indexing, so a cold search can be timed on its own.
+let only = ProcessInfo.processInfo.environment["ANYTHING_ONLY"]
+for pass in 1...3 where only != "find" {
     t = Date()
     let index = TextIndex(file: doc.file)
     while !index.status().done { usleep(200) }

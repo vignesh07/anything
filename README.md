@@ -92,7 +92,9 @@ any app.
 | `FileManager` plus a localized kind per file | 2,790 ms |
 
 Read these with care. Everything was cached, so this measures memory speed, not
-disk; a cold file is limited by the SSD, and no cold run was made. One machine
+disk. From a cold cache the SSD is the limit: indexing the same 4.29 GB log
+straight from disk took 1,182 ms (3.6 GB/s) against 37 ms warm. `scripts/cold-bench.sh`
+runs the cold comparison against ripgrep, `wc` and `grep`; it needs sudo to flush the cache. One machine
 and one synthetic log. Hex Fiend opens the 4.29 GB file as fast as Anything and
 in less memory; it is a hex editor and builds no line index. Sublime Text was
 not measured. ripgrep does far more than literal search. The techniques are
