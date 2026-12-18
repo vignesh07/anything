@@ -7,6 +7,12 @@ class RowsView: NSView {
     var font = NSFont.monospacedSystemFont(ofSize: 12, weight: .regular) {
         didSet { updateMetrics() }
     }
+    /// Extra height per row beyond the font's own line height.
+    var rowPadding: CGFloat = 3 {
+        didSet { updateMetrics() }
+    }
+    /// Space reserved at the top for a pinned header; rows start below it.
+    var topInset: CGFloat = 0
     private(set) var rowHeight: CGFloat = 16
     private(set) var charWidth: CGFloat = 7
     var rowCount = 0 {
@@ -40,12 +46,12 @@ class RowsView: NSView {
     required init?(coder: NSCoder) { fatalError() }
 
     private func updateMetrics() {
-        rowHeight = ceil(font.ascender - font.descender + font.leading) + 3
+        rowHeight = ceil(font.ascender - font.descender + font.leading) + rowPadding
         charWidth = ("0" as NSString).size(withAttributes: [.font: font]).width
         scroll(toTop: top)
     }
 
-    var visibleRows: Int { max(1, Int(bounds.height / rowHeight)) }
+    var visibleRows: Int { max(1, Int((bounds.height - topInset) / rowHeight)) }
 
     private var maxTop: Double {
         rowCount <= visibleRows ? 0 : Double(rowCount - visibleRows + 2)
@@ -127,8 +133,8 @@ class RowsView: NSView {
     /// Calls `body(row, y)` for each row intersecting the view.
     func forEachVisibleRow(_ body: (Int, CGFloat) -> Void) {
         let first = Int(top)
-        let offset = -CGFloat(top - Double(first)) * rowHeight
-        let n = Int(ceil(bounds.height / rowHeight)) + 1
+        let offset = topInset - CGFloat(top - Double(first)) * rowHeight
+        let n = Int(ceil((bounds.height - topInset) / rowHeight)) + 1
         for i in 0..<n where first + i < rowCount {
             body(first + i, offset + CGFloat(i) * rowHeight)
         }
