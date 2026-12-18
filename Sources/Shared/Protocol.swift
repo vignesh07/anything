@@ -26,6 +26,8 @@ public let rendererServiceName = "app.anything.Anything.Renderer"
     func pdfFind(_ doc: Int, query: String, page: Int, index: Int, backwards: Bool, reply: @escaping (Int, Int, Int) -> Void)
     /// reply: JSON-encoded [ArchiveEntry]
     func archive(_ doc: Int, reply: @escaping (Data?) -> Void)
+    /// reply: JSON-encoded [MDRun]
+    func markdown(_ doc: Int, reply: @escaping (Data?) -> Void)
     func probeSandbox(reply: @escaping ([String: Bool]) -> Void)
 }
 
@@ -38,12 +40,42 @@ public struct DocInfo: Codable {
     public var pixelHeight: Int?
     public var pageSizes: [[Double]]?
     public var note: String?
+    /// A richer view the text also has: "markdown", "html" or "svg".
+    public var preview: String?
 
     public init(size: Int64, kind: String, typeName: String) {
         self.size = size
         self.kind = kind
         self.typeName = typeName
     }
+}
+
+/// A block a Markdown run sits inside. `id` distinguishes sibling blocks.
+public struct MDBlock: Codable {
+    /// p, h, ol, ul, li, code, quote, hr, table, th, tr, td
+    public var kind: String
+    public var id: Int
+    /// Heading level, list ordinal, or table row/column.
+    public var n: Int?
+
+    public init(kind: String, id: Int) {
+        self.kind = kind
+        self.id = id
+    }
+}
+
+/// A span of Markdown text with uniform styling. `blocks` is innermost first.
+public struct MDRun: Codable {
+    public var text: String
+    public var blocks: [MDBlock] = []
+    public var bold = false
+    public var italic = false
+    public var code = false
+    public var strike = false
+    public var image = false
+    public var link: String?
+
+    public init(text: String) { self.text = text }
 }
 
 public struct ArchiveEntry: Codable {

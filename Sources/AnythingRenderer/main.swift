@@ -121,6 +121,11 @@ final class Session: NSObject, RendererXPC {
         work.async { reply(try? JSONEncoder().encode(d.archiveEntries())) }
     }
 
+    func markdown(_ doc: Int, reply: @escaping (Data?) -> Void) {
+        guard let d = self.doc(doc) else { return reply(nil) }
+        work.async { reply(d.markdown().flatMap { try? JSONEncoder().encode($0) }) }
+    }
+
     func probeSandbox(reply: @escaping ([String: Bool]) -> Void) {
         reply(SandboxProbe.run())
     }

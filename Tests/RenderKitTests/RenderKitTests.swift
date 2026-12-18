@@ -371,3 +371,48 @@ final class HighlightTests: XCTestCase {
         XCTAssertEqual(rows[0], ["keyword:let", "string:\"héllo 😀\"", "comment:// ünï"])
     }
 }
+
+final class MarkdownTests: XCTestCase {
+    func testRuns() throws {
+        let md = """
+        # Title
+
+        Some **bold**, *soft* and `code` with a [link](https://example.com) and ![alt](https://tracker.example/p.png).
+
+        - one
+        - two
+
+        ```swift
+        let x = 1
+        ```
+
+        > quoted
+
+        | a | b |
+        |---|---|
+        | 1 | 2 |
+        """
+        let runs = try XCTUnwrap(Markdown.runs(md))
+        func run(_ text: String) -> MDRun? { runs.first { $0.text == text } }
+        for r in runs { print("MD", r.text.debugDescription, r.blocks.map { "\($0.kind)\($0.n.map(String.init) ?? "")#\($0.id)" }, r.bold, r.italic, r.code, r.image, r.link ?? "") }
+        XCTAssertEqual(run("Title")?.blocks.first?.kind, "h")
+        XCTAssertEqual(run("Title")?.blocks.first?.n, 1)
+        XCTAssertEqual(run("bold")?.bold, true)
+        XCTAssertEqual(run("soft")?.italic, true)
+        XCTAssertEqual(run("code")?.code, true)
+        XCTAssertEqual(run("link")?.link, "https://example.com")
+        XCTAssertEqual(run("alt")?.image, true)
+        XCTAssertEqual(run("one")?.blocks.map(\.kind), ["p", "li", "ul"])
+        XCTAssertEqual(run("two")?.blocks.first { $0.kind == "li" }?.n, 2)
+        XCTAssertEqual(runs.first { $0.blocks.first?.kind == "code" }?.text, "let x = 1\n")
+        XCTAssertEqual(run("quoted")?.blocks.map(\.kind), ["p", "quote"])
+        XCTAssertEqual(runs.filter { $0.blocks.first?.kind == "td" }.map(\.text), ["a", "b", "1", "2"])
+    }
+
+    func testHostileInputDoesNotCrash() {
+        _ = Markdown.runs(String(repeating: "[", count: 50_000))
+        _ = Markdown.runs(String(repeating: "> ", count: 20_000) + "x")
+        _ = Markdown.runs(String(repeating: "*a ", count: 50_000))
+        _ = Markdown.runs("\u{0}\u{FFFD}| | |\n|-|\n" + String(repeating: "|", count: 10_000))
+    }
+}

@@ -62,6 +62,10 @@ public final class Document {
         }
         info.kind = kind
         info.typeName = typeName
+        if kind == "text" {
+            let ext = (name as NSString).pathExtension.lowercased()
+            if ["md", "markdown", "mdown"].contains(ext), file.size <= Markdown.maxBytes { info.preview = "markdown" }
+        }
         self.info = info
         if kind == "text" { _ = text }
     }
@@ -164,6 +168,11 @@ public final class Document {
             from = backwards ? Int.max : 0
         }
         return nil
+    }
+
+    public func markdown() -> [MDRun]? {
+        guard info.preview == "markdown" else { return nil }
+        return Markdown.runs(String(decoding: UnsafeBufferPointer(start: file.base, count: file.size), as: UTF8.self))
     }
 
     public func archiveEntries() -> [ArchiveEntry] {

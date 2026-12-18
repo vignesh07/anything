@@ -106,6 +106,12 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTo
 
     required init?(coder: NSCoder) { fatalError() }
 
+    /// Whether the file has a richer view than text or hex.
+    private var hasPreview: Bool {
+        guard let info else { return false }
+        return ["image", "pdf", "archive"].contains(info.kind) || info.preview != nil
+    }
+
     // MARK: Loading
 
     private func load() {
@@ -138,9 +144,8 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTo
                 self.docID = id
                 self.info = info
                 self.window?.subtitle = "\(info.typeName) — \(byteString(info.size))"
-                let hasPreview = ["image", "pdf", "archive"].contains(info.kind)
-                self.modeControl.setEnabled(hasPreview, forSegment: Mode.preview.rawValue)
-                self.show(hasPreview ? .preview : info.kind == "text" ? .text : .hex)
+                self.modeControl.setEnabled(self.hasPreview, forSegment: Mode.preview.rawValue)
+                self.show(self.hasPreview ? .preview : info.kind == "text" ? .text : .hex)
                 // `-Find <text>` on the command line opens straight to the first match.
                 if let query = UserDefaults.standard.volatileDomain(forName: UserDefaults.argumentDomain)["Find"] as? String {
                     self.search.searchField.stringValue = query
@@ -175,7 +180,9 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTo
         let status: (String) -> Void = { [weak self] text in
             self?.statusLabel.stringValue = note.map { "\(text)  ·  \($0)" } ?? text
         }
-        switch (newMode, info.kind) {
+        switch (newMode, info.preview ?? info.kind) {
+        case (.preview, "markdown"):
+            install(MarkdownContentView(doc: docID, status: status))
         case (.preview, "image"):
             install(ImageContentView(doc: docID, width: info.pixelWidth ?? 1, height: info.pixelHeight ?? 1, status: status))
         case (.preview, "pdf"):
@@ -235,7 +242,7 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTo
         switch item.action {
         case #selector(showPreview(_:)):
             item.state = mode == .preview && ready ? .on : .off
-            return ready && ["image", "pdf", "archive"].contains(info?.kind ?? "")
+            return ready && hasPreview
         case #selector(showText(_:)):
             item.state = mode == .text && ready ? .on : .off
             return ready
