@@ -52,3 +52,7 @@ build/Anything.app/Contents/MacOS/Anything --selftest   # end-to-end, inside the
 
 Audio and video, Office document rendering, syntax highlighting, CSV tables,
 PDF text selection, UTF-16 text, folders, auto-update.
+
+## License
+
+MIT. See [LICENSE](LICENSE).
