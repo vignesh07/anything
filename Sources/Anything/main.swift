@@ -113,7 +113,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
             \(line("Writing to disk", renderer?["writeDisk"]))
 
             App — draws the window, never parses files:
-            \(line("Network access", app["network"]))
+            \(app["network"] == true ? "•  allowed" : "✓ blocked")   Network access (needed by the HTML engine and updates)
             \(line("Reading your home folder", app["readHome"]))
             \(line("Writing to disk", app["writeDisk"]))
 

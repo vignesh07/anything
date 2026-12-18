@@ -183,6 +183,8 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTo
         switch (newMode, info.preview ?? info.kind) {
         case (.preview, "markdown"):
             install(MarkdownContentView(doc: docID, status: status))
+        case (.preview, "html"), (.preview, "svg"):
+            install(WebContentView(doc: docID, fileSize: info.size, svg: info.preview == "svg", status: status))
         case (.preview, "image"):
             install(ImageContentView(doc: docID, width: info.pixelWidth ?? 1, height: info.pixelHeight ?? 1, status: status))
         case (.preview, "pdf"):

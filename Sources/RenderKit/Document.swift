@@ -65,6 +65,9 @@ public final class Document {
         if kind == "text" {
             let ext = (name as NSString).pathExtension.lowercased()
             if ["md", "markdown", "mdown"].contains(ext), file.size <= Markdown.maxBytes { info.preview = "markdown" }
+            // HTML and SVG are rendered by a locked-down web view in the app; see WebContentView.
+            if ["html", "htm", "xhtml"].contains(ext), file.size <= 32 << 20 { info.preview = "html" }
+            if ext == "svg", file.size <= 32 << 20 { info.preview = "svg" }
         }
         self.info = info
         if kind == "text" { _ = text }

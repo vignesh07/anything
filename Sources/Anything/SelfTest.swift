@@ -28,7 +28,8 @@ enum SelfTest {
             let app = SandboxProbe.run()
             check("app: home folder blocked", app["readHome"] == false)
             check("app: disk writes blocked", app["writeDisk"] == false)
-            check("app: network blocked", app["network"] == false)
+            // The app may use the network (WebKit requires it, and updates will); the renderer may not.
+            print("INFO  app: network \(app["network"] == true ? "allowed" : "blocked")")
             let probe: [String: Bool]? = wait("probe") { proxy.probeSandbox(reply: $0) }
             check("renderer: network blocked", probe?["network"] == false)
             check("renderer: home folder blocked", probe?["readHome"] == false)

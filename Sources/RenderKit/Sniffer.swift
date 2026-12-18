@@ -111,7 +111,7 @@ enum Sniffer {
     static func textName(_ ext: String) -> String {
         let names = [
             "json": "JSON", "md": "Markdown", "markdown": "Markdown", "csv": "CSV", "tsv": "TSV",
-            "xml": "XML", "html": "HTML", "htm": "HTML", "css": "CSS", "svg": "SVG image source",
+            "xml": "XML", "html": "HTML", "htm": "HTML", "css": "CSS", "svg": "SVG image",
             "yaml": "YAML", "yml": "YAML", "toml": "TOML", "ini": "INI", "log": "Log",
             "swift": "Swift source", "py": "Python source", "js": "JavaScript source",
             "ts": "TypeScript source", "tsx": "TypeScript source", "jsx": "JavaScript source",
