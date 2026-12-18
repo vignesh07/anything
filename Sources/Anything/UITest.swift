@@ -176,6 +176,41 @@ enum UITest {
             }
             shut(mdDoc)
 
+            // --- Media: decoded in the sandbox, shown as surfaces, controlled from here
+            let soundURL = tmp.appendingPathComponent("ui.aiff")
+            try? FileManager.default.removeItem(at: soundURL)
+            try? FileManager.default.copyItem(at: URL(fileURLWithPath: "/System/Library/Sounds/Glass.aiff"), to: soundURL)
+            let audioDoc = open(soundURL)
+            if let a = content(audioDoc, MediaContentView.self) {
+                check("audio: opens in the sandboxed player", wait { a.testState.loaded && a.testState.duration > 0.2 })
+                // Muted by seeking to the end first: this checks control flow without playing a sound aloud.
+                main { a.keyDown(with: NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
+                                                        windowNumber: a.window?.windowNumber ?? 0, context: nil, characters: "",
+                                                        charactersIgnoringModifiers: "", isARepeat: false, keyCode: 124)!) }
+                check("audio: arrow key seeks", wait { a.testState.time > 0.2 }, "time=\(main { a.testState.time })")
+            } else {
+                check("audio: view loads", false)
+            }
+            shut(audioDoc)
+
+            let movieURL = tmp.appendingPathComponent("ui.mp4")
+            if SelfTest.makeMovie(movieURL) {
+                let videoDoc = open(movieURL)
+                if let v = content(videoDoc, MediaContentView.self) {
+                    check("video: first frame arrives while paused", wait { v.testState.loaded && v.testState.hasFrame })
+                    check("video: does not start by itself", main { !v.testState.playing })
+                    main { v.togglePlay() }
+                    check("video: plays", wait { v.testState.playing || v.testState.time > 0.1 })
+                    check("video: reaches the end and stops", wait { !v.testState.playing && v.testState.time > 0.8 },
+                          "state=\(main { v.testState })")
+                } else {
+                    check("video: view loads", false)
+                }
+                shut(videoDoc)
+            } else {
+                check("video: fixture could be encoded", false)
+            }
+
             // --- HTML: nothing reaches the web engine before consent
             UserDefaults.standard.set("ask", forKey: "WebRendering")
             let htmlDoc = open(file("ui.html", "<h1>Hello</h1>"))

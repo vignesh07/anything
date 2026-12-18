@@ -116,7 +116,7 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTo
     private var hasPreview: Bool {
         guard let info else { return false }
         if needsWebEngine { return WebRendering.current != .never }
-        return ["image", "pdf", "archive"].contains(info.kind) || info.preview != nil
+        return ["image", "pdf", "archive", "media"].contains(info.kind) || info.preview != nil
     }
 
     /// The status bar always says which sandbox is handling the file on screen.
@@ -231,6 +231,8 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTo
             showTier(web: true)
         }
         switch (newMode, info.preview ?? info.kind) {
+        case (.preview, "media"):
+            install(MediaContentView(doc: docID, typeName: info.typeName, status: status))
         case (.preview, "table"):
             install(TableContentView(doc: docID, status: status))
         case (.preview, "json"):
@@ -293,6 +295,8 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTo
         let query = search.searchField.stringValue
         guard !query.isEmpty, info != nil, docID != 0 else { return }
         // Search runs over the file's bytes, so it needs the text or hex view.
+        // Search works on bytes; leaving a playing video to do it would be a surprise.
+        if content is MediaContentView { return NSSound.beep() }
         if !(content is Findable) { show(info?.kind == "text" ? .text : .hex) }
         (content as? Findable)?.find(query, backwards: backwards)
     }

@@ -1,4 +1,5 @@
 import Foundation
+import IOSurface
 import RenderKit
 import Shared
 
@@ -146,6 +147,24 @@ final class Session: NSObject, RendererXPC {
             guard let r = d.jsonNodes(parent: parent, skip: skip, count: count) else { return reply(-1, nil) }
             reply(r.total, try? JSONEncoder().encode(r.items))
         }
+    }
+
+    func mediaOpen(_ doc: Int, reply: @escaping (Bool, Double, Int, Int, Int) -> Void) {
+        guard let player = self.doc(doc)?.media() else { return reply(false, 0, 0, 0, 0) }
+        player.load { ok in reply(ok, player.duration, player.width, player.height, player.rotation) }
+    }
+
+    func mediaControl(_ doc: Int, play: Bool, seek: Double, reply: @escaping () -> Void) {
+        if let player = self.doc(doc)?.media() {
+            if seek >= 0 { player.seek(to: seek) }
+            player.setPlaying(play)
+        }
+        reply()
+    }
+
+    func mediaFrame(_ doc: Int, reply: @escaping (IOSurface?, Double, Bool, Bool) -> Void) {
+        guard let f = self.doc(doc)?.media()?.frame() else { return reply(nil, 0, false, false) }
+        reply(f.surface, f.time, f.playing, f.ended)
     }
 
     func richText(_ doc: Int, reply: @escaping (Data?) -> Void) {

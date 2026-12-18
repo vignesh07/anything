@@ -1,4 +1,5 @@
 import AppKit
+import AVFoundation
 import ImageIO
 import Shared
 
@@ -107,5 +108,37 @@ enum SelfTest {
             print(failures == 0 ? "\nALL PASSED" : "\n\(failures) FAILED")
             exit(failures == 0 ? 0 : 1)
         }
+    }
+
+    /// Encodes a one-second silent H.264 clip of solid-colour frames, as a playback fixture.
+    static func makeMovie(_ url: URL) -> Bool {
+        try? FileManager.default.removeItem(at: url)
+        guard let writer = try? AVAssetWriter(outputURL: url, fileType: .mp4) else { return false }
+        let input = AVAssetWriterInput(mediaType: .video, outputSettings: [
+            AVVideoCodecKey: AVVideoCodecType.h264, AVVideoWidthKey: 320, AVVideoHeightKey: 240])
+        let adaptor = AVAssetWriterInputPixelBufferAdaptor(assetWriterInput: input, sourcePixelBufferAttributes: [
+            kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
+            kCVPixelBufferWidthKey as String: 320, kCVPixelBufferHeightKey as String: 240])
+        writer.add(input)
+        guard writer.startWriting() else { return false }
+        writer.startSession(atSourceTime: .zero)
+        for i in 0..<30 {
+            var waited = 0
+            while !input.isReadyForMoreMediaData, waited < 2000 {
+                usleep(2000)
+                waited += 1
+            }
+            var buffer: CVPixelBuffer?
+            CVPixelBufferCreate(nil, 320, 240, kCVPixelFormatType_32BGRA, nil, &buffer)
+            guard let buffer else { return false }
+            CVPixelBufferLockBaseAddress(buffer, [])
+            memset(CVPixelBufferGetBaseAddress(buffer), Int32(40 + i * 6), CVPixelBufferGetDataSize(buffer))
+            CVPixelBufferUnlockBaseAddress(buffer, [])
+            adaptor.append(buffer, withPresentationTime: CMTime(value: CMTimeValue(i), timescale: 30))
+        }
+        input.markAsFinished()
+        let done = DispatchSemaphore(value: 0)
+        writer.finishWriting { done.signal() }
+        return done.wait(timeout: .now() + 10) == .success && writer.status == .completed
     }
 }

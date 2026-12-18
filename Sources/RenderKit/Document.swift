@@ -20,6 +20,8 @@ public final class Document {
     private var workbookTried = false
     private var tape: JSONTape?
     private var tapeTried = false
+    private var player: MediaPlayer?
+    private var playerTried = false
     private let lock = NSLock()
     private var textIndex: TextIndex?
     private var findGeneration = 0
@@ -130,7 +132,22 @@ public final class Document {
         lock.unlock()
         dataLock.lock()
         csv?.cancel()
+        player?.stop()
+        player = nil
         dataLock.unlock()
+    }
+
+    // MARK: Audio and video
+
+    /// The player for a media file, created on first use.
+    public func media() -> MediaPlayer? {
+        dataLock.lock()
+        defer { dataLock.unlock() }
+        if !playerTried {
+            playerTried = true
+            if info.kind == "media" { player = MediaPlayer(file: file, typeName: info.typeName) }
+        }
+        return player
     }
 
     /// Any file can be viewed as text; the index is built on first use.

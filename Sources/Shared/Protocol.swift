@@ -1,4 +1,5 @@
 import Foundation
+import IOSurface
 
 public let rendererServiceName = "app.anything.Anything.Renderer"
 
@@ -35,6 +36,12 @@ public let rendererServiceName = "app.anything.Anything.Renderer"
                    reply: @escaping (Int, Int) -> Void)
     /// reply: (total children or -1 if the document is not valid JSON, JSON-encoded [JSONNode])
     func jsonNodes(_ doc: Int, parent: Int, skip: Int, count: Int, reply: @escaping (Int, Data?) -> Void)
+    /// reply: (playable, duration in seconds, width, height, clockwise quarter turns); width 0 means audio only
+    func mediaOpen(_ doc: Int, reply: @escaping (Bool, Double, Int, Int, Int) -> Void)
+    /// `seek` below zero leaves the position alone.
+    func mediaControl(_ doc: Int, play: Bool, seek: Double, reply: @escaping () -> Void)
+    /// reply: (a new video frame if there is one, position in seconds, playing, reached the end)
+    func mediaFrame(_ doc: Int, reply: @escaping (IOSurface?, Double, Bool, Bool) -> Void)
     /// reply: JSON-encoded [MDRun], for Markdown, Word and PowerPoint
     func richText(_ doc: Int, reply: @escaping (Data?) -> Void)
     /// A picture stored inside a document, decoded to pixels like any other image.
@@ -44,7 +51,7 @@ public let rendererServiceName = "app.anything.Anything.Renderer"
 
 public struct DocInfo: Codable {
     public var size: Int64
-    /// "image", "pdf", "archive", "text" or "binary"
+    /// "image", "pdf", "archive", "media", "text" or "binary"
     public var kind: String
     public var typeName: String
     public var pixelWidth: Int?

@@ -20,6 +20,7 @@ the renderer, and the app tells you so and carries on.
 | Word (.docx)                           | Headings, paragraphs, lists, tables, links and pictures in a clean reading layout |
 | PowerPoint (.pptx)                     | Each slide's title, text and pictures, in slide order |
 | Pages, Numbers, Keynote                | The preview the file itself carries (PDF or image), when it has one |
+| MP4, MOV, M4A, MP3, WAV, AIFF, FLAC, CAF | Played inside the sandbox: the renderer decodes and sends finished frames |
 | JSON                                   | Collapsible tree with typed colours; huge arrays load a page at a time |
 | ZIP and ZIP containers (docx, jar, apk, epub, ipa…) | Contents listing, nothing extracted |
 | Text, code, logs, JSON, CSV…           | Syntax highlighting for ~50 languages, line numbers, selection, copy, find |
@@ -97,7 +98,7 @@ build/Anything.app/Contents/MacOS/Anything --uitest     # drives the real views 
 
 ## Not yet
 
-Audio and video, page-accurate Office layout, charts and formulas in
+Video formats macOS cannot decode (MKV, WebM, AVI), page-accurate Office layout, charts and formulas in
 spreadsheets, old binary Office formats (.doc, .xls, .ppt), regex search,
 UTF-16 text, folders, auto-update.
 

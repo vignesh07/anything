@@ -1,3 +1,4 @@
+import AVFoundation
 import CoreGraphics
 import CoreText
 import ImageIO
@@ -927,5 +928,98 @@ final class OfficeTests: XCTestCase {
         let deep = String(repeating: "<w:tbl><w:tr><w:tc>", count: 3000) + "<w:p><w:r><w:t>x</w:t></w:r></w:p>"
         _ = try package("deep.docx", ["word/document.xml": Data(("<w:document xmlns:w=\"w\">" + deep).utf8)]).richText()
         XCTAssertEqual(try package("empty.pptx", ["ppt/presentation.xml": Data("<p/>".utf8)]).richText()?.count, 0)
+    }
+}
+
+final class MediaTests: XCTestCase {
+    /// Writes a short H.264 movie of solid-colour frames.
+    static func makeMovie(_ url: URL, width: Int = 320, height: Int = 240, frames: Int = 30) throws {
+        try? FileManager.default.removeItem(at: url)
+        let writer = try AVAssetWriter(outputURL: url, fileType: .mp4)
+        let input = AVAssetWriterInput(mediaType: .video, outputSettings: [
+            AVVideoCodecKey: AVVideoCodecType.h264, AVVideoWidthKey: width, AVVideoHeightKey: height])
+        let adaptor = AVAssetWriterInputPixelBufferAdaptor(assetWriterInput: input, sourcePixelBufferAttributes: [
+            kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
+            kCVPixelBufferWidthKey as String: width, kCVPixelBufferHeightKey as String: height])
+        writer.add(input)
+        writer.startWriting()
+        writer.startSession(atSourceTime: .zero)
+        for i in 0..<frames {
+            while !input.isReadyForMoreMediaData { usleep(2000) }
+            var buffer: CVPixelBuffer?
+            CVPixelBufferCreate(nil, width, height, kCVPixelFormatType_32BGRA, nil, &buffer)
+            CVPixelBufferLockBaseAddress(buffer!, [])
+            memset(CVPixelBufferGetBaseAddress(buffer!), Int32(40 + i * 6), CVPixelBufferGetDataSize(buffer!))
+            CVPixelBufferUnlockBaseAddress(buffer!, [])
+            adaptor.append(buffer!, withPresentationTime: CMTime(value: CMTimeValue(i), timescale: 30))
+        }
+        input.markAsFinished()
+        let done = DispatchSemaphore(value: 0)
+        writer.finishWriting { done.signal() }
+        done.wait()
+    }
+
+    func load(_ d: Document) -> Bool {
+        guard let player = d.media() else { return false }
+        let done = DispatchSemaphore(value: 0)
+        var ok = false
+        player.load { ok = $0; done.signal() }
+        return done.wait(timeout: .now() + 10) == .success && ok
+    }
+
+    func testAudioIsRecognisedAndLoads() throws {
+        let d = try Document(fd: Darwin.open("/System/Library/Sounds/Glass.aiff", O_RDONLY), name: "Glass.aiff")
+        XCTAssertEqual(d.info.kind, "media")
+        XCTAssertEqual(d.info.typeName, "AIFF audio")
+        XCTAssertTrue(load(d))
+        let player = try XCTUnwrap(d.media())
+        XCTAssertGreaterThan(player.duration, 0.2)
+        XCTAssertEqual(player.width, 0, "audio has no picture")
+        XCTAssertNil(player.frame().surface)
+    }
+
+    func testVideoDecodesToSurfacesAndSeeks() throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("anything-\(UUID().uuidString).mp4")
+        defer { try? FileManager.default.removeItem(at: url) }
+        try Self.makeMovie(url)
+        let d = try Document(fd: Darwin.open(url.path, O_RDONLY), name: "clip.mp4")
+        XCTAssertEqual(d.info.kind, "media")
+        XCTAssertTrue(load(d))
+        let player = try XCTUnwrap(d.media())
+        XCTAssertEqual([player.width, player.height], [320, 240])
+        XCTAssertEqual(player.duration, 1.0, accuracy: 0.1)
+
+        func nextSurface() -> IOSurface? {
+            for _ in 0..<300 {
+                if let s = player.frame().surface { return s }
+                RunLoop.main.run(until: Date().addingTimeInterval(0.01)) // AVFoundation needs the main run loop
+            }
+            return nil
+        }
+        // A frame is available before playback starts, so the view is never blank.
+        let first = try XCTUnwrap(nextSurface(), "no first frame")
+        XCTAssertEqual([first.width, first.height], [320, 240])
+        player.seek(to: 0.8)
+        XCTAssertNotNil(nextSurface(), "no frame after seeking")
+        XCTAssertEqual(player.frame().time, 0.8, accuracy: 0.1)
+        player.setPlaying(true)
+        var ended = false
+        for _ in 0..<300 where !ended {
+            ended = player.frame().ended
+            RunLoop.main.run(until: Date().addingTimeInterval(0.01)) // AVFoundation needs the main run loop
+        }
+        XCTAssertTrue(ended, "playback should reach the end")
+        XCTAssertFalse(player.frame().playing)
+    }
+
+    func testUnplayableAndNonMediaFiles() throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("anything-\(UUID().uuidString).mp3")
+        defer { try? FileManager.default.removeItem(at: url) }
+        // An MP3 header followed by junk: recognised as media, refused by the decoder.
+        try Data([0x49, 0x44, 0x33] + (0..<4000).map { _ in UInt8.random(in: 0...255) }).write(to: url)
+        let d = try Document(fd: Darwin.open(url.path, O_RDONLY), name: "bad.mp3")
+        XCTAssertEqual(d.info.kind, "media")
+        XCTAssertFalse(load(d))
+        XCTAssertNil(try Document(fd: Darwin.open("/bin/ls", O_RDONLY), name: "ls").media())
     }
 }

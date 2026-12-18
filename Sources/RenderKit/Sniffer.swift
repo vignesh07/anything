@@ -33,9 +33,9 @@ enum Sniffer {
             let brand = String(decoding: UnsafeBufferPointer(start: b + 8, count: 4), as: UTF8.self)
             if ["heic", "heix", "hevc", "mif1", "msf1", "heim", "heis"].contains(brand) { return ("image", "HEIF image") }
             if brand == "avif" || brand == "avis" { return ("image", "AVIF image") }
-            if brand == "qt  " { return ("binary", "QuickTime movie") }
-            if brand.hasPrefix("M4A") { return ("binary", "MPEG-4 audio") }
-            return ("binary", "MPEG-4 video")
+            if brand == "qt  " { return ("media", "QuickTime movie") }
+            if brand.hasPrefix("M4A") || brand.hasPrefix("M4B") { return ("media", "MPEG-4 audio") }
+            return ("media", "MPEG-4 video")
         }
 
         // PDF: the header may be preceded by junk
@@ -73,10 +73,15 @@ enum Sniffer {
             ([0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1], "Legacy Office document"),
             ([0x50, 0x41, 0x52, 0x31], "Parquet data"),
         ]
-        for (m, name) in magics where at(0, m) { return ("binary", name) }
+        for (m, name) in magics where at(0, m) {
+            // Formats the system can decode are played; the rest are identified and shown as hex.
+            return (["MP3 audio", "FLAC audio"].contains(name) ? "media" : "binary", name)
+        }
+        if str(0, "FORM"), str(8, "AIFF") || str(8, "AIFC") { return ("media", "AIFF audio") }
+        if str(0, "caff") { return ("media", "Core Audio file") }
         if str(0, "SQLite format 3") { return ("binary", "SQLite database") }
         if str(0, "bplist") { return ("binary", "Binary property list") }
-        if str(0, "RIFF"), str(8, "WAVE") { return ("binary", "WAV audio") }
+        if str(0, "RIFF"), str(8, "WAVE") { return ("media", "WAV audio") }
         if str(0, "RIFF"), str(8, "AVI ") { return ("binary", "AVI video") }
         if str(257, "ustar") { return ("binary", "tar archive") }
         if at(0, [0xFF, 0xFE]) || at(0, [0xFE, 0xFF]) { return ("binary", "UTF-16 text") }
