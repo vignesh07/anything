@@ -1,4 +1,5 @@
 import CoreGraphics
+import CoreText
 import ImageIO
 import XCTest
 @testable import RenderKit
@@ -202,6 +203,53 @@ final class RenderKitTests: XCTestCase {
         XCTAssertEqual([UInt8](b.data.suffix(4)), [255, 0, 0, 255])
         XCTAssertNil(d.pdfPage(2, pixelWidth: 600))
         XCTAssertNil(d.pdfPage(-1, pixelWidth: 600))
+    }
+
+    func testPDFTextGeometryAndFind() throws {
+        let url = dir.appendingPathComponent("text.pdf")
+        var box = CGRect(x: 0, y: 0, width: 300, height: 400)
+        let ctx = CGContext(url as CFURL, mediaBox: &box, nil)!
+        for word in ["Hello World", "Second page here"] {
+            ctx.beginPDFPage(nil)
+            let font = CTFontCreateWithName("Helvetica" as CFString, 20, nil)
+            let line = CTLineCreateWithAttributedString(
+                NSAttributedString(string: word, attributes: [kCTFontAttributeName as NSAttributedString.Key: font]))
+            ctx.textPosition = CGPoint(x: 50, y: 300)
+            CTLineDraw(line, ctx)
+            ctx.endPDFPage()
+        }
+        ctx.closePDF()
+        let d = try open(url)
+        let t = try XCTUnwrap(d.pdfText(0))
+        XCTAssertTrue(t.string.hasPrefix("Hello World"))
+        XCTAssertGreaterThanOrEqual(t.rects.count, 11 * 4)
+        // "H" is drawn with its baseline 300pt up a 400pt page: about 80-100pt from the top.
+        XCTAssertEqual(t.rects[0], 50, accuracy: 3)
+        XCTAssertGreaterThan(t.rects[1], 75)
+        XCTAssertLessThan(t.rects[1] + t.rects[3], 110)
+        // Characters advance left to right.
+        XCTAssertGreaterThan(t.rects[6 * 4], t.rects[0] + 40)
+        // Boxes must stay aligned with the string after a line break (PDFKit's
+        // characterBounds(at:) does not, which once put highlights on the wrong word).
+        let ns = t.string as NSString
+        let w = ns.range(of: "W").location
+        let width = CTLineGetOffsetForStringIndex(CTLineCreateWithAttributedString(NSAttributedString(
+            string: "Hello ", attributes: [kCTFontAttributeName as NSAttributedString.Key: CTFontCreateWithName("Helvetica" as CFString, 20, nil)])), 6, nil)
+        XCTAssertEqual(CGFloat(t.rects[w * 4]), 50 + width, accuracy: 2)
+
+        let m = try XCTUnwrap(d.pdfFind("WORLD", page: 0, index: 0, backwards: false))
+        XCTAssertEqual([m.page, m.index, m.length], [0, 6, 5])
+        let next = try XCTUnwrap(d.pdfFind("page", page: 0, index: 7, backwards: false))
+        XCTAssertEqual([next.page, next.index], [1, 7])
+        // "Second": the only "o" on page 2 is at index 3.
+        let back = try XCTUnwrap(d.pdfFind("o", page: 1, index: 4, backwards: true))
+        XCTAssertEqual([back.page, back.index], [1, 3])
+        // A match must end at or before the start index, so this falls back to "World" on page 1.
+        let prev = try XCTUnwrap(d.pdfFind("o", page: 1, index: 3, backwards: true))
+        XCTAssertEqual([prev.page, prev.index], [0, 7])
+        XCTAssertNil(d.pdfFind("absent", page: 0, index: 0, backwards: false))
+        XCTAssertNil(d.pdfText(5))
+        XCTAssertNil(d.pdfText(-1))
     }
 
     func testGarbagePDFDoesNotCrash() throws {

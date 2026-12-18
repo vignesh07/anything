@@ -141,6 +141,11 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTo
                 let hasPreview = ["image", "pdf", "archive"].contains(info.kind)
                 self.modeControl.setEnabled(hasPreview, forSegment: Mode.preview.rawValue)
                 self.show(hasPreview ? .preview : info.kind == "text" ? .text : .hex)
+                // `-Find <text>` on the command line opens straight to the first match.
+                if let query = UserDefaults.standard.volatileDomain(forName: UserDefaults.argumentDomain)["Find"] as? String {
+                    self.search.searchField.stringValue = query
+                    self.findNext(nil)
+                }
             }
         }
     }

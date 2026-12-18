@@ -96,6 +96,26 @@ final class Session: NSObject, RendererXPC {
         }
     }
 
+    func pdfText(_ doc: Int, page: Int, reply: @escaping (String?, Data?) -> Void) {
+        guard let d = self.doc(doc) else { return reply(nil, nil) }
+        work.async {
+            guard let t = d.pdfText(page) else { return reply(nil, nil) }
+            reply(t.string, t.rects.withUnsafeBufferPointer { Data(buffer: $0) })
+        }
+    }
+
+    func pdfFind(_ doc: Int, query: String, page: Int, index: Int, backwards: Bool,
+                 reply: @escaping (Int, Int, Int) -> Void) {
+        guard let d = self.doc(doc) else { return reply(-1, 0, 0) }
+        work.async {
+            if let m = d.pdfFind(query, page: page, index: index, backwards: backwards) {
+                reply(m.page, m.index, m.length)
+            } else {
+                reply(-1, 0, 0)
+            }
+        }
+    }
+
     func archive(_ doc: Int, reply: @escaping (Data?) -> Void) {
         guard let d = self.doc(doc) else { return reply(nil) }
         work.async { reply(try? JSONEncoder().encode(d.archiveEntries())) }

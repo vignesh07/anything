@@ -20,6 +20,10 @@ public let rendererServiceName = "app.anything.Anything.Renderer"
     /// reply: (BGRA premultiplied sRGB pixels, width, height, bytesPerRow)
     func image(_ doc: Int, maxPixel: Int, reply: @escaping (Data?, Int, Int, Int) -> Void)
     func pdfPage(_ doc: Int, page: Int, pixelWidth: Int, reply: @escaping (Data?, Int, Int, Int) -> Void)
+    /// reply: (page text, Float32 boxes: x, y, width, height per UTF-16 unit, top-left origin, page points)
+    func pdfText(_ doc: Int, page: Int, reply: @escaping (String?, Data?) -> Void)
+    /// reply: (page or -1, UTF-16 index, length)
+    func pdfFind(_ doc: Int, query: String, page: Int, index: Int, backwards: Bool, reply: @escaping (Int, Int, Int) -> Void)
     /// reply: JSON-encoded [ArchiveEntry]
     func archive(_ doc: Int, reply: @escaping (Data?) -> Void)
     func probeSandbox(reply: @escaping ([String: Bool]) -> Void)

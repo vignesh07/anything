@@ -1,6 +1,7 @@
 import CoreGraphics
 import Foundation
 import ImageIO
+import PDFKit
 import Shared
 
 /// One opened file inside the sandbox. Everything here treats the bytes as hostile.
@@ -10,6 +11,7 @@ public final class Document {
     private var imageSource: CGImageSource?
     private var pdf: CGPDFDocument?
     private let pdfLock = NSLock()
+    private var pdfKit: PDFDocument?
     private let lock = NSLock()
     private var textIndex: TextIndex?
     private var findGeneration = 0
@@ -95,6 +97,73 @@ public final class Document {
         defer { pdfLock.unlock() }
         guard let page = pdf?.page(at: index + 1) else { return nil }
         return Raster.pdfPage(page, pixelWidth: pixelWidth)
+    }
+
+    /// PDFKit is only needed for text, so it is loaded on first use. Call with `pdfLock` held.
+    private func kit() -> PDFDocument? {
+        if let pdfKit { return pdfKit }
+        guard pdf != nil else { return nil }
+        let data = Data(bytesNoCopy: UnsafeMutableRawPointer(mutating: file.base), count: file.size, deallocator: .none)
+        let d = PDFDocument(data: data)
+        if d?.isLocked == true { _ = d?.unlock(withPassword: "") }
+        pdfKit = d
+        return d
+    }
+
+    public struct PageText {
+        public let string: String
+        /// x, y, width, height per UTF-16 unit; top-left origin, in page points.
+        public let rects: [Float]
+    }
+
+    public func pdfText(_ index: Int) -> PageText? {
+        pdfLock.lock()
+        defer { pdfLock.unlock() }
+        guard index >= 0, let page = kit()?.page(at: index), let s = page.string else { return nil }
+        let ns = s as NSString
+        let n = min(ns.length, page.numberOfCharacters, 200_000)
+        let size = page.pageRef.map(Raster.pageSize) ?? page.bounds(for: .cropBox).size
+        let toBox = page.transform(for: .cropBox)
+        var rects: [Float] = []
+        rects.reserveCapacity(n * 4)
+        // Selections are indexed by the page string. `characterBounds(at:)` is not: it
+        // skips line breaks and drifts, which puts highlights on the wrong words.
+        for i in 0..<n {
+            let box = page.selection(for: NSRange(location: i, length: 1))?.bounds(for: page) ?? .zero
+            let r = box.applying(toBox)
+            rects.append(contentsOf: [Float(r.minX), Float(size.height - r.maxY), Float(r.width), Float(r.height)])
+        }
+        return PageText(string: n < ns.length ? ns.substring(to: n) : s, rects: rects)
+    }
+
+    /// Case-insensitive search across pages. Forwards: first match at or after
+    /// `index`. Backwards: last match ending at or before `index`.
+    public func pdfFind(_ query: String, page: Int, index: Int, backwards: Bool) -> (page: Int, index: Int, length: Int)? {
+        guard !query.isEmpty else { return nil }
+        lock.lock()
+        findGeneration += 1
+        let generation = findGeneration
+        lock.unlock()
+        pdfLock.lock()
+        let count = kit()?.pageCount ?? 0
+        pdfLock.unlock()
+        var p = page, from = index
+        while p >= 0, p < count {
+            lock.lock()
+            let stale = findGeneration != generation
+            lock.unlock()
+            if stale { return nil }
+            pdfLock.lock()
+            let s = (kit()?.page(at: p)?.string ?? "") as NSString
+            pdfLock.unlock()
+            let at = min(max(from, 0), s.length)
+            let range = backwards ? NSRange(location: 0, length: at) : NSRange(location: at, length: s.length - at)
+            let r = s.range(of: query, options: backwards ? [.caseInsensitive, .backwards] : [.caseInsensitive], range: range)
+            if r.location != NSNotFound { return (p, r.location, r.length) }
+            p += backwards ? -1 : 1
+            from = backwards ? Int.max : 0
+        }
+        return nil
     }
 
     public func archiveEntries() -> [ArchiveEntry] {
