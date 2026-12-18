@@ -1,0 +1,100 @@
+import Foundation
+
+public let rendererServiceName = "app.anything.Anything.Renderer"
+
+/// The only channel between the UI app and the sandboxed renderer.
+/// The app hands over a read-only file descriptor; everything that comes back
+/// is inert: plain strings, raw bytes, or raw BGRA pixels.
+@objc public protocol RendererXPC {
+    /// reply: (document id or 0, JSON-encoded DocInfo, error message)
+    func open(_ file: FileHandle, name: String, reply: @escaping (Int, Data?, String?) -> Void)
+    func close(_ doc: Int)
+    func bytes(_ doc: Int, offset: Int64, count: Int, reply: @escaping (Data?) -> Void)
+    /// reply: (rows indexed, lines seen, bytes indexed, finished)
+    func textStatus(_ doc: Int, reply: @escaping (Int, Int, Int64, Bool) -> Void)
+    /// reply: (row strings, line number per row; 0 marks the continuation of a long line)
+    func textRows(_ doc: Int, start: Int, count: Int, reply: @escaping ([String], [Int]) -> Void)
+    /// reply: (byte offset or -1, row, UTF-16 column in row, UTF-16 length)
+    func find(_ doc: Int, needle: Data, from: Int64, backwards: Bool, reply: @escaping (Int64, Int, Int, Int) -> Void)
+    /// reply: (BGRA premultiplied sRGB pixels, width, height, bytesPerRow)
+    func image(_ doc: Int, maxPixel: Int, reply: @escaping (Data?, Int, Int, Int) -> Void)
+    func pdfPage(_ doc: Int, page: Int, pixelWidth: Int, reply: @escaping (Data?, Int, Int, Int) -> Void)
+    /// reply: JSON-encoded [ArchiveEntry]
+    func archive(_ doc: Int, reply: @escaping (Data?) -> Void)
+    func probeSandbox(reply: @escaping ([String: Bool]) -> Void)
+}
+
+public struct DocInfo: Codable {
+    public var size: Int64
+    /// "image", "pdf", "archive", "text" or "binary"
+    public var kind: String
+    public var typeName: String
+    public var pixelWidth: Int?
+    public var pixelHeight: Int?
+    public var pageSizes: [[Double]]?
+    public var note: String?
+
+    public init(size: Int64, kind: String, typeName: String) {
+        self.size = size
+        self.kind = kind
+        self.typeName = typeName
+    }
+}
+
+public struct ArchiveEntry: Codable {
+    public var name: String
+    public var size: Int64
+    public var compressedSize: Int64
+    public var modified: String
+    public var isDirectory: Bool
+
+    public init(name: String, size: Int64, compressedSize: Int64, modified: String, isDirectory: Bool) {
+        self.name = name
+        self.size = size
+        self.compressedSize = compressedSize
+        self.modified = modified
+        self.isDirectory = isDirectory
+    }
+}
+
+/// Tries things a sandboxed process must not be able to do. `true` means allowed.
+public enum SandboxProbe {
+    public static func run() -> [String: Bool] {
+        ["network": canConnect(), "readHome": canReadHome(), "writeDisk": canWriteDisk()]
+    }
+
+    static func canConnect() -> Bool {
+        let s = socket(AF_INET, SOCK_STREAM, 0)
+        if s < 0 { return false }
+        defer { Darwin.close(s) }
+        _ = fcntl(s, F_SETFL, O_NONBLOCK)
+        var a = sockaddr_in()
+        a.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+        a.sin_family = sa_family_t(AF_INET)
+        a.sin_port = UInt16(443).bigEndian
+        a.sin_addr.s_addr = inet_addr("1.1.1.1")
+        let r = withUnsafePointer(to: &a) {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                connect(s, $0, socklen_t(MemoryLayout<sockaddr_in>.size))
+            }
+        }
+        return r == 0 || errno == EINPROGRESS
+    }
+
+    static func canReadHome() -> Bool {
+        var home = "/Users/\(NSUserName())"
+        if let pw = getpwuid(getuid()), let dir = pw.pointee.pw_dir { home = String(cString: dir) }
+        guard let d = opendir(home + "/Documents") ?? opendir(home) else { return false }
+        closedir(d)
+        return true
+    }
+
+    static func canWriteDisk() -> Bool {
+        let path = "/private/tmp/anything-probe-\(getpid())"
+        let fd = Darwin.open(path, O_CREAT | O_WRONLY, 0o600)
+        if fd < 0 { return false }
+        Darwin.close(fd)
+        unlink(path)
+        return true
+    }
+}
