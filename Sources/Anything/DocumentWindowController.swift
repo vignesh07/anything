@@ -235,8 +235,8 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTo
             install(TableContentView(doc: docID, status: status))
         case (.preview, "json"):
             install(JSONContentView(doc: docID, status: status))
-        case (.preview, "markdown"):
-            install(MarkdownContentView(doc: docID, status: status))
+        case (.preview, "markdown"), (.preview, "docx"), (.preview, "pptx"):
+            install(MarkdownContentView(doc: docID, kind: info.preview ?? "markdown", status: status))
         case (.preview, "html"), (.preview, "svg"):
             install(WebContentView(doc: docID, fileSize: info.size, svg: info.preview == "svg", status: status))
         case (.preview, "image"):

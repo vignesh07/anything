@@ -35,8 +35,10 @@ public let rendererServiceName = "app.anything.Anything.Renderer"
                    reply: @escaping (Int, Int) -> Void)
     /// reply: (total children or -1 if the document is not valid JSON, JSON-encoded [JSONNode])
     func jsonNodes(_ doc: Int, parent: Int, skip: Int, count: Int, reply: @escaping (Int, Data?) -> Void)
-    /// reply: JSON-encoded [MDRun]
-    func markdown(_ doc: Int, reply: @escaping (Data?) -> Void)
+    /// reply: JSON-encoded [MDRun], for Markdown, Word and PowerPoint
+    func richText(_ doc: Int, reply: @escaping (Data?) -> Void)
+    /// A picture stored inside a document, decoded to pixels like any other image.
+    func media(_ doc: Int, path: String, maxPixel: Int, reply: @escaping (Data?, Int, Int, Int) -> Void)
     func probeSandbox(reply: @escaping ([String: Bool]) -> Void)
 }
 
@@ -49,7 +51,7 @@ public struct DocInfo: Codable {
     public var pixelHeight: Int?
     public var pageSizes: [[Double]]?
     public var note: String?
-    /// A richer view the file also has: "markdown", "html", "svg", "table" or "json".
+    /// A richer view the file also has: "markdown", "docx", "pptx", "html", "svg", "table" or "json".
     public var preview: String?
 
     public init(size: Int64, kind: String, typeName: String) {
@@ -83,6 +85,8 @@ public struct MDRun: Codable {
     public var strike = false
     public var image = false
     public var link: String?
+    /// For a picture stored inside the file: its path there, to fetch with `media`.
+    public var media: String?
 
     public init(text: String) { self.text = text }
 }

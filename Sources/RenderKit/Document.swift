@@ -12,6 +12,8 @@ public final class Document {
     private var pdf: CGPDFDocument?
     private let pdfLock = NSLock()
     private var pdfKit: PDFDocument?
+    /// The PDF's bytes when it was extracted from inside another file rather than mapped.
+    private var pdfData: Data?
     private let dataLock = NSLock()
     private var csv: CSVIndex?
     private var workbook: Workbook?
@@ -33,9 +35,31 @@ public final class Document {
         self.name = name
         var (kind, typeName) = Sniffer.sniff(file, name: name)
         var info = DocInfo(size: Int64(file.size), kind: kind, typeName: typeName)
+        let ext = (name as NSString).pathExtension.lowercased()
+
+        // Pages, Numbers and Keynote files carry a ready-made preview of themselves.
+        // Showing that is faithful to the document without reimplementing iWork.
+        var embedded: Data?
+        if kind == "archive", ["pages", "numbers", "key"].contains(ext) {
+            let items = Zip.items(file)
+            func member(_ names: [String]) -> Data? {
+                for n in names {
+                    if let item = items.first(where: { $0.name.caseInsensitiveCompare(n) == .orderedSame }),
+                       let data = Zip.extract(file, item, limit: 128 << 20) { return data }
+                }
+                return nil
+            }
+            if let pdf = member(["QuickLook/Preview.pdf"]) {
+                (embedded, kind) = (pdf, "pdf")
+            } else if let image = member(["preview.jpg", "QuickLook/Thumbnail.jpg", "preview-web.jpg", "QuickLook/Thumbnail.png"]) {
+                (embedded, kind) = (image, "image")
+            }
+            if embedded != nil { info.note = "Showing the preview saved inside the file" }
+        }
+        let source: CFData = embedded.map { $0 as CFData } ?? file.cfData
 
         if kind == "image" {
-            if let src = CGImageSourceCreateWithData(file.cfData, nil), CGImageSourceGetCount(src) > 0,
+            if let src = CGImageSourceCreateWithData(source, nil), CGImageSourceGetCount(src) > 0,
                let props = CGImageSourceCopyPropertiesAtIndex(src, 0, nil) as? [CFString: Any],
                let w = props[kCGImagePropertyPixelWidth] as? Int,
                let h = props[kCGImagePropertyPixelHeight] as? Int, w > 0, h > 0 {
@@ -46,12 +70,14 @@ public final class Document {
                 let frames = CGImageSourceGetCount(src)
                 if frames > 1 { info.note = "\(frames) frames, showing the first" }
                 imageSource = src
+            } else if embedded != nil {
+                (kind, info.note) = ("archive", nil)
             } else {
                 info.note = "Looks like a \(typeName) but could not be decoded"
                 (kind, typeName) = Sniffer.fallback(file, name: name)
             }
         } else if kind == "pdf" {
-            if let provider = CGDataProvider(data: file.cfData), let doc = CGPDFDocument(provider),
+            if let provider = CGDataProvider(data: source), let doc = CGPDFDocument(provider),
                !doc.isEncrypted || doc.unlockWithPassword(""), doc.numberOfPages > 0 {
                 var sizes: [[Double]] = []
                 sizes.reserveCapacity(doc.numberOfPages)
@@ -61,6 +87,9 @@ public final class Document {
                 }
                 info.pageSizes = sizes
                 pdf = doc
+                pdfData = embedded
+            } else if embedded != nil {
+                (kind, info.note) = ("archive", nil)
             } else {
                 info.note = "PDF is password-protected or damaged"
                 (kind, typeName) = ("binary", typeName)
@@ -69,7 +98,6 @@ public final class Document {
         info.kind = kind
         info.typeName = typeName
         if kind == "text" {
-            let ext = (name as NSString).pathExtension.lowercased()
             if ["md", "markdown", "mdown"].contains(ext), file.size <= Markdown.maxBytes { info.preview = "markdown" }
             // HTML and SVG are rendered by a locked-down web view in the app; see WebContentView.
             if ["html", "htm", "xhtml"].contains(ext), file.size <= 32 << 20 { info.preview = "html" }
@@ -77,10 +105,13 @@ public final class Document {
             if ["csv", "tsv", "tab"].contains(ext) { info.preview = "table" }
             if ["json", "jsonc", "geojson", "webmanifest"].contains(ext), file.size <= JSONTape.maxBytes { info.preview = "json" }
         } else if kind == "archive" {
-            let ext = (name as NSString).pathExtension.lowercased()
-            if ["xlsx", "xlsm", "xltx"].contains(ext), Zip.items(file).contains(where: { $0.name == "xl/workbook.xml" }) {
-                info.preview = "table"
-                info.typeName = "Excel workbook"
+            func has(_ member: String) -> Bool { Zip.items(file).contains { $0.name == member } }
+            if ["xlsx", "xlsm", "xltx"].contains(ext), has("xl/workbook.xml") {
+                (info.preview, info.typeName) = ("table", "Excel workbook")
+            } else if ["docx", "docm", "dotx"].contains(ext), has("word/document.xml") {
+                (info.preview, info.typeName) = ("docx", "Word document")
+            } else if ["pptx", "ppsx", "potx"].contains(ext), has("ppt/presentation.xml") {
+                (info.preview, info.typeName) = ("pptx", "PowerPoint presentation")
             }
         }
         self.info = info
@@ -130,7 +161,7 @@ public final class Document {
     private func kit() -> PDFDocument? {
         if let pdfKit { return pdfKit }
         guard pdf != nil else { return nil }
-        let data = Data(bytesNoCopy: UnsafeMutableRawPointer(mutating: file.base), count: file.size, deallocator: .none)
+        let data = pdfData ?? Data(bytesNoCopy: UnsafeMutableRawPointer(mutating: file.base), count: file.size, deallocator: .none)
         let d = PDFDocument(data: data)
         if d?.isLocked == true { _ = d?.unlock(withPassword: "") }
         pdfKit = d
@@ -285,9 +316,24 @@ public final class Document {
         return t?.children(of: parent, skip: skip, count: min(count, 5000))
     }
 
-    public func markdown() -> [MDRun]? {
-        guard info.preview == "markdown" else { return nil }
-        return Markdown.runs(String(decoding: UnsafeBufferPointer(start: file.base, count: file.size), as: UTF8.self))
+    public func richText() -> [MDRun]? {
+        switch info.preview {
+        case "markdown":
+            return Markdown.runs(String(decoding: UnsafeBufferPointer(start: file.base, count: file.size), as: UTF8.self))
+        case "docx": return Office.docx(file)
+        case "pptx": return Office.pptx(file)
+        default: return nil
+        }
+    }
+
+    /// A picture embedded in a Word or PowerPoint file. Only media folders are reachable.
+    public func media(_ path: String, maxPixel: Int) -> Bitmap? {
+        guard info.preview == "docx" || info.preview == "pptx",
+              path.hasPrefix("word/media/") || path.hasPrefix("ppt/media/"), !path.contains(".."),
+              let item = Zip.items(file).first(where: { $0.name == path }),
+              let data = Zip.extract(file, item, limit: 64 << 20),
+              let src = CGImageSourceCreateWithData(data as CFData, nil), CGImageSourceGetCount(src) > 0 else { return nil }
+        return Raster.image(src, maxPixel: maxPixel)
     }
 
     public func archiveEntries() -> [ArchiveEntry] {

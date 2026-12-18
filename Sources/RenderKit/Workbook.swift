@@ -2,7 +2,7 @@ import Foundation
 
 /// Minimal SAX wrapper. External entities are never resolved (the default),
 /// and libxml2 bounds entity expansion.
-private final class SAX: NSObject, XMLParserDelegate {
+final class SAX: NSObject, XMLParserDelegate {
     var start: ((String, [String: String]) -> Void)?
     var end: ((String) -> Void)?
     var text: ((String) -> Void)?

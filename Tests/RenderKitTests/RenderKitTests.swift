@@ -764,3 +764,168 @@ final class DataViewTests: XCTestCase {
         XCTAssertEqual(ok.jsonNodes(parent: 0, skip: -3, count: 5)?.items.count, 0)
     }
 }
+
+final class OfficeTests: XCTestCase {
+    var dir: URL!
+
+    override func setUpWithError() throws {
+        dir = FileManager.default.temporaryDirectory.appendingPathComponent("anything-of-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    }
+
+    override func tearDownWithError() throws { try? FileManager.default.removeItem(at: dir) }
+
+    /// Zips a set of members into a file and opens it.
+    func package(_ name: String, _ files: [String: Data]) throws -> Document {
+        let root = dir.appendingPathComponent(name + ".d")
+        for (path, data) in files {
+            let url = root.appendingPathComponent(path)
+            try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try data.write(to: url)
+        }
+        let out = dir.appendingPathComponent(name)
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: "/usr/bin/zip")
+        p.currentDirectoryURL = root
+        p.arguments = ["-q", "-r", out.path, "."]
+        try p.run()
+        p.waitUntilExit()
+        return try Document(fd: Darwin.open(out.path, O_RDONLY), name: name)
+    }
+
+    func png(_ w: Int, _ h: Int) -> Data {
+        let ctx = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: 0,
+                            space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+        let out = NSMutableData()
+        let dest = CGImageDestinationCreateWithData(out, "public.png" as CFString, 1, nil)!
+        CGImageDestinationAddImage(dest, ctx.makeImage()!, nil)
+        CGImageDestinationFinalize(dest)
+        return out as Data
+    }
+
+    func testWordDocument() throws {
+        let document = """
+        <w:document xmlns:w="w" xmlns:r="r" xmlns:a="a"><w:body>
+        <w:p><w:pPr><w:pStyle w:val="H1"/></w:pPr><w:r><w:t>Report</w:t></w:r></w:p>
+        <w:p><w:r><w:t xml:space="preserve">Plain </w:t></w:r><w:r><w:rPr><w:b/><w:i w:val="0"/></w:rPr><w:t>bold</w:t></w:r>
+          <w:hyperlink r:id="rLink"><w:r><w:t>link</w:t></w:r></w:hyperlink></w:p>
+        <w:p><w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr></w:pPr><w:r><w:t>first</w:t></w:r></w:p>
+        <w:p><w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr></w:pPr><w:r><w:t>second</w:t></w:r></w:p>
+        <w:p><w:pPr><w:numPr><w:ilvl w:val="1"/><w:numId w:val="2"/></w:numPr></w:pPr><w:r><w:t>nested bullet</w:t></w:r></w:p>
+        <w:tbl><w:tr><w:tc><w:p><w:r><w:t>A1</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>B1</w:t></w:r></w:p></w:tc></w:tr>
+               <w:tr><w:tc><w:p><w:r><w:t>A2</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>B2</w:t></w:r></w:p></w:tc></w:tr></w:tbl>
+        <w:p><w:r><w:drawing><a:blip r:embed="rImg"/></w:drawing></w:r></w:p>
+        <w:p><w:r><w:drawing><a:blip r:embed="rEvil"/></w:drawing></w:r></w:p>
+        </w:body></w:document>
+        """
+        let d = try package("r.docx", [
+            "word/document.xml": Data(document.utf8),
+            "word/_rels/document.xml.rels": Data("""
+            <Relationships><Relationship Id="rLink" Target="https://example.com/x" TargetMode="External"/>
+            <Relationship Id="rImg" Target="media/image1.png"/><Relationship Id="rEvil" Target="../../../etc/passwd"/></Relationships>
+            """.utf8),
+            "word/styles.xml": Data("<w:styles xmlns:w=\"w\"><w:style w:styleId=\"H1\"><w:name w:val=\"heading 1\"/></w:style></w:styles>".utf8),
+            "word/numbering.xml": Data("""
+            <w:numbering xmlns:w="w"><w:abstractNum w:abstractNumId="0"><w:lvl w:ilvl="0"><w:numFmt w:val="decimal"/></w:lvl></w:abstractNum>
+            <w:abstractNum w:abstractNumId="5"><w:lvl w:ilvl="1"><w:numFmt w:val="bullet"/></w:lvl></w:abstractNum>
+            <w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num><w:num w:numId="2"><w:abstractNumId w:val="5"/></w:num></w:numbering>
+            """.utf8),
+            "word/media/image1.png": png(40, 20),
+        ])
+        XCTAssertEqual(d.info.preview, "docx")
+        XCTAssertEqual(d.info.typeName, "Word document")
+        let runs = try XCTUnwrap(d.richText())
+        func run(_ text: String) -> MDRun? { runs.first { $0.text == text } }
+        XCTAssertEqual(run("Report")?.blocks.first?.kind, "h")
+        XCTAssertEqual(run("Report")?.blocks.first?.n, 1)
+        XCTAssertEqual(run("bold")?.bold, true)
+        XCTAssertEqual(run("bold")?.italic, false)
+        XCTAssertEqual(run("Plain ")?.bold, false)
+        XCTAssertEqual(run("link")?.link, "https://example.com/x")
+        XCTAssertEqual(run("first")?.blocks.map(\.kind), ["p", "li", "ol"])
+        XCTAssertEqual(run("first")?.blocks[1].n, 1)
+        XCTAssertEqual(run("second")?.blocks[1].n, 2)
+        XCTAssertEqual(run("nested bullet")?.blocks.map(\.kind), ["p", "li", "ul", "li", "ul"])
+        XCTAssertEqual(run("B2")?.blocks.map(\.kind), ["td", "tr", "table"])
+        XCTAssertEqual(run("B2")?.blocks[0].n, 1)
+        XCTAssertEqual(run("B2")?.blocks[1].n, 1)
+        XCTAssertNotEqual(run("A1")?.blocks[1].id, run("A2")?.blocks[1].id)
+        let pictures = runs.filter { $0.image }.compactMap(\.media)
+        XCTAssertEqual(pictures.first, "word/media/image1.png")
+        let bitmap = try XCTUnwrap(d.media("word/media/image1.png", maxPixel: 100))
+        XCTAssertEqual([bitmap.width, bitmap.height], [40, 20])
+        // A relationship pointing outside the package must not be readable.
+        for path in pictures.dropFirst() + ["../etc/passwd", "word/document.xml", "word/media/../document.xml", "/etc/passwd"] {
+            XCTAssertNil(d.media(path, maxPixel: 100), "should refuse \(path)")
+        }
+    }
+
+    func testPowerPoint() throws {
+        func slide(_ title: String, _ body: [String], picture: Bool = false) -> Data {
+            let bullets = body.enumerated().map { "<a:p><a:pPr lvl=\"\($0.offset)\"/><a:r><a:rPr b=\"1\"/><a:t>\($0.element)</a:t></a:r></a:p>" }.joined()
+            return Data("""
+            <p:sld xmlns:p="p" xmlns:a="a" xmlns:r="r"><p:cSld><p:spTree>
+            <p:sp><p:nvSpPr><p:nvPr><p:ph type="title"/></p:nvPr></p:nvSpPr><p:txBody><a:p><a:r><a:t>\(title)</a:t></a:r></a:p></p:txBody></p:sp>
+            <p:sp><p:nvSpPr><p:nvPr><p:ph type="body"/></p:nvPr></p:nvSpPr><p:txBody>\(bullets)</p:txBody></p:sp>
+            \(picture ? "<p:pic><p:blipFill><a:blip r:embed=\"rId9\"/></p:blipFill></p:pic>" : "")
+            </p:spTree></p:cSld></p:sld>
+            """.utf8)
+        }
+        let d = try package("deck.pptx", [
+            "ppt/presentation.xml": Data("<p:presentation xmlns:p=\"p\" xmlns:r=\"r\"><p:sldIdLst><p:sldId r:id=\"rB\"/><p:sldId r:id=\"rA\"/></p:sldIdLst></p:presentation>".utf8),
+            "ppt/_rels/presentation.xml.rels": Data("<Relationships><Relationship Id=\"rA\" Target=\"slides/slide1.xml\"/><Relationship Id=\"rB\" Target=\"slides/slide2.xml\"/></Relationships>".utf8),
+            "ppt/slides/slide1.xml": slide("Second in order", ["one"]),
+            "ppt/slides/slide2.xml": slide("First in order", ["top", "nested"], picture: true),
+            "ppt/slides/_rels/slide2.xml.rels": Data("<Relationships><Relationship Id=\"rId9\" Target=\"../media/pic.png\"/></Relationships>".utf8),
+            "ppt/media/pic.png": png(30, 30),
+        ])
+        XCTAssertEqual(d.info.preview, "pptx")
+        let runs = try XCTUnwrap(d.richText())
+        let texts = runs.map(\.text).filter { !$0.isEmpty }
+        // The slide list, not the file names, decides the order.
+        XCTAssertEqual(texts, ["SLIDE 1", "First in order", "top", "nested", "SLIDE 2", "Second in order", "one"])
+        XCTAssertEqual(runs.first { $0.text == "First in order" }?.blocks.first?.n, 2)
+        XCTAssertEqual(runs.first { $0.text == "top" }?.blocks.map(\.kind), ["p", "li", "ul"])
+        XCTAssertEqual(runs.first { $0.text == "nested" }?.blocks.map(\.kind), ["p", "li", "ul", "li", "ul"])
+        XCTAssertEqual(runs.first { $0.text == "top" }?.bold, true)
+        XCTAssertEqual(runs.first { $0.image }?.media, "ppt/media/pic.png")
+        XCTAssertNotNil(d.media("ppt/media/pic.png", maxPixel: 64))
+        XCTAssertEqual(runs.filter { $0.blocks.first?.kind == "hr" }.count, 1)
+    }
+
+    func testIWorkFilesShowTheirEmbeddedPreview() throws {
+        let pdfURL = dir.appendingPathComponent("p.pdf")
+        var box = CGRect(x: 0, y: 0, width: 200, height: 100)
+        let ctx = CGContext(pdfURL as CFURL, mediaBox: &box, nil)!
+        ctx.beginPDFPage(nil)
+        ctx.textPosition = CGPoint(x: 20, y: 50)
+        CTLineDraw(CTLineCreateWithAttributedString(NSAttributedString(string: "Embedded preview", attributes: [
+            kCTFontAttributeName as NSAttributedString.Key: CTFontCreateWithName("Helvetica" as CFString, 14, nil)])), ctx)
+        ctx.endPDFPage()
+        ctx.closePDF()
+        let pages = try package("doc.pages", ["Index/Document.iwa": Data([1, 2, 3]), "QuickLook/Preview.pdf": try Data(contentsOf: pdfURL)])
+        XCTAssertEqual(pages.info.kind, "pdf")
+        XCTAssertEqual(pages.info.pageSizes?.first, [200, 100])
+        XCTAssertEqual(pages.info.typeName, "Pages document (ZIP container)")
+        XCTAssertNotNil(pages.info.note)
+        XCTAssertNotNil(pages.pdfPage(0, pixelWidth: 100))
+        XCTAssertEqual(pages.pdfText(0)?.string.hasPrefix("Embedded preview"), true)
+
+        let keynote = try package("deck.key", ["Index/x.iwa": Data([1]), "preview.jpg": png(64, 48)])
+        XCTAssertEqual(keynote.info.kind, "image")
+        XCTAssertEqual(keynote.info.pixelWidth, 64)
+        XCTAssertNotNil(keynote.image(maxPixel: 32))
+
+        // No preview inside, or a broken one: fall back to listing the package.
+        XCTAssertEqual(try package("bare.numbers", ["Index/x.iwa": Data([1])]).info.kind, "archive")
+        XCTAssertEqual(try package("bad.pages", ["QuickLook/Preview.pdf": Data("not a pdf".utf8)]).info.kind, "archive")
+    }
+
+    func testMalformedOfficeFilesDoNotCrash() throws {
+        let broken = try package("x.docx", ["word/document.xml": Data("<w:document><w:body><w:p><w:r><w:t>cut off".utf8)])
+        XCTAssertEqual(broken.richText()?.map(\.text), ["cut off"])
+        let deep = String(repeating: "<w:tbl><w:tr><w:tc>", count: 3000) + "<w:p><w:r><w:t>x</w:t></w:r></w:p>"
+        _ = try package("deep.docx", ["word/document.xml": Data(("<w:document xmlns:w=\"w\">" + deep).utf8)]).richText()
+        XCTAssertEqual(try package("empty.pptx", ["ppt/presentation.xml": Data("<p/>".utf8)]).richText()?.count, 0)
+    }
+}

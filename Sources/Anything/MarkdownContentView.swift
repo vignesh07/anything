@@ -17,15 +17,19 @@ func confirmOpen(link: String, in window: NSWindow?) {
     if let window { alert.beginSheetModal(for: window, completionHandler: done) } else { done(alert.runModal()) }
 }
 
-/// Renders Markdown as native text from the runs the renderer parsed.
-/// There is no web view here and nothing is fetched: images show as their
-/// description, and links ask before opening.
+/// Renders Markdown, Word and PowerPoint as native text from the runs the
+/// renderer parsed. There is no web view here and nothing is fetched from the
+/// network: remote images show as their description, pictures stored inside a
+/// document arrive as pixels from the renderer, and links ask before opening.
 final class MarkdownContentView: NSView, NSTextViewDelegate {
     private let scroll = NSScrollView()
     private let text = NSTextView()
     private static let readingWidth: CGFloat = 760
 
-    init(doc: Int, status: @escaping (String) -> Void) {
+    private var runs: [MDRun] = []
+    private var pictures: [String: NSImage] = [:]
+
+    init(doc: Int, kind: String, status: @escaping (String) -> Void) {
         super.init(frame: .zero)
         text.isEditable = false
         text.isSelectable = true
@@ -41,20 +45,53 @@ final class MarkdownContentView: NSView, NSTextViewDelegate {
         scroll.backgroundColor = .textBackgroundColor
         addSubview(scroll)
         status("Rendering…")
-        Renderer.shared.proxy.markdown(doc) { [weak self] data in
+        Renderer.shared.proxy.richText(doc) { [weak self] data in
             let runs = data.flatMap { try? JSONDecoder().decode([MDRun].self, from: $0) }
             DispatchQueue.main.async {
                 guard let self else { return }
-                guard let runs else { return status("This Markdown could not be rendered. Use Text to read the source.") }
-                let rendered = Self.build(runs)
+                guard let runs else { return status("This document could not be rendered. Text and Hex still work.") }
+                self.runs = runs
+                let rendered = Self.build(runs, pictures: [:])
                 self.text.textStorage?.setAttributedString(rendered)
                 let words = rendered.string.split { $0 == " " || $0 == "\n" }.count
-                status("\(grouped(words)) words  ·  Images are not loaded")
+                switch kind {
+                case "docx": status("\(grouped(words)) words  ·  Simplified layout")
+                case "pptx":
+                    let slides = runs.filter { $0.blocks.first?.kind == "h" && $0.blocks.first?.n == 6 }.count
+                    status("\(grouped(slides)) \(slides == 1 ? "slide" : "slides")  ·  Text and pictures, simplified layout")
+                default: status("\(grouped(words)) words  ·  Remote images are not loaded")
+                }
+                self.loadPictures(doc)
             }
         }
     }
 
     required init?(coder: NSCoder) { fatalError() }
+
+    /// Fetches pictures stored in the document, then lays the text out again around them.
+    private func loadPictures(_ doc: Int) {
+        var seen = Set<String>()
+        let paths = runs.compactMap(\.media).filter { seen.insert($0).inserted }.prefix(200)
+        guard !paths.isEmpty else { return }
+        var remaining = paths.count
+        for path in paths {
+            let finish: (NSImage?) -> Void = { [weak self] image in
+                guard let self else { return }
+                if let image { self.pictures[path] = image }
+                remaining -= 1
+                if remaining == 0, !self.pictures.isEmpty {
+                    let at = self.scroll.contentView.bounds.origin
+                    self.text.textStorage?.setAttributedString(Self.build(self.runs, pictures: self.pictures))
+                    self.text.layoutManager?.ensureLayout(for: self.text.textContainer!)
+                    self.scroll.contentView.scroll(to: at)
+                }
+            }
+            Renderer.shared.proxy { finish(nil) }.media(doc, path: path, maxPixel: 1600) { data, w, h, bytesPerRow in
+                let image = data.flatMap { makeImage($0, w, h, bytesPerRow) }.map { NSImage(cgImage: $0, size: NSSize(width: w, height: h)) }
+                DispatchQueue.main.async { finish(image) }
+            }
+        }
+    }
 
     override func layout() {
         super.layout()
@@ -70,7 +107,7 @@ final class MarkdownContentView: NSView, NSTextViewDelegate {
         return true
     }
 
-    private static func build(_ runs: [MDRun]) -> NSAttributedString {
+    private static func build(_ runs: [MDRun], pictures: [String: NSImage]) -> NSAttributedString {
         let out = NSMutableAttributedString()
         let body = NSFont.systemFont(ofSize: 15)
         let mono = NSFont.monospacedSystemFont(ofSize: 13, weight: .regular)
@@ -139,8 +176,10 @@ final class MarkdownContentView: NSView, NSTextViewDelegate {
             }
 
             var font = inCode || run.code ? mono : body
+            // Level 6 is used for small section labels such as "SLIDE 3".
+            let isLabel = heading?.n == 6
             if let heading {
-                let size = headingSizes[min(max((heading.n ?? 1) - 1, 0), 5)]
+                let size = isLabel ? 11 : headingSizes[min(max((heading.n ?? 1) - 1, 0), 5)]
                 font = .systemFont(ofSize: size, weight: size >= 24 ? .bold : .semibold)
             }
             if run.bold || row?.kind == "th" { font = NSFontManager.shared.convert(font, toHaveTrait: .boldFontMask) }
@@ -151,6 +190,10 @@ final class MarkdownContentView: NSView, NSTextViewDelegate {
             ]
             if run.code, !inCode { attrs[.backgroundColor] = NSColor.unemphasizedSelectedTextBackgroundColor }
             if run.strike { attrs[.strikethroughStyle] = NSUnderlineStyle.single.rawValue }
+            if isLabel {
+                attrs[.foregroundColor] = NSColor.tertiaryLabelColor
+                attrs[.kern] = 1.2
+            }
             if let link = run.link {
                 attrs[.link] = link
                 attrs[.toolTip] = link
@@ -178,7 +221,18 @@ final class MarkdownContentView: NSView, NSTextViewDelegate {
                 continue
             }
             if leaf?.kind == "hr" { shown = "⸻" }
-            if run.image { shown = "[Image: \(shown.isEmpty ? "no description" : shown)]" }
+            if run.image, let picture = run.media.flatMap({ pictures[$0] }) {
+                // Scale to the reading column, never up.
+                let attachment = NSTextAttachment()
+                attachment.image = picture
+                let scale = min(1, 620 / max(picture.size.width, 1), 520 / max(picture.size.height, 1)) * 0.5
+                attachment.bounds = NSRect(x: 0, y: 0, width: picture.size.width * scale, height: picture.size.height * scale)
+                let piece = NSMutableAttributedString(attachment: attachment)
+                piece.addAttribute(.paragraphStyle, value: style, range: NSRange(location: 0, length: piece.length))
+                out.append(piece)
+                continue
+            }
+            if run.image { shown = run.media != nil ? "[Picture]" : "[Image: \(shown.isEmpty ? "no description" : shown)]" }
             out.append(NSAttributedString(string: shown, attributes: attrs))
         }
         return out

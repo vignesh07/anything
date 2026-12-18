@@ -148,9 +148,17 @@ final class Session: NSObject, RendererXPC {
         }
     }
 
-    func markdown(_ doc: Int, reply: @escaping (Data?) -> Void) {
+    func richText(_ doc: Int, reply: @escaping (Data?) -> Void) {
         guard let d = self.doc(doc) else { return reply(nil) }
-        work.async { reply(d.markdown().flatMap { try? JSONEncoder().encode($0) }) }
+        work.async { reply(d.richText().flatMap { try? JSONEncoder().encode($0) }) }
+    }
+
+    func media(_ doc: Int, path: String, maxPixel: Int, reply: @escaping (Data?, Int, Int, Int) -> Void) {
+        guard let d = self.doc(doc) else { return reply(nil, 0, 0, 0) }
+        work.async {
+            guard let b = d.media(path, maxPixel: maxPixel) else { return reply(nil, 0, 0, 0) }
+            reply(b.data, b.width, b.height, b.bytesPerRow)
+        }
     }
 
     func probeSandbox(reply: @escaping ([String: Bool]) -> Void) {
