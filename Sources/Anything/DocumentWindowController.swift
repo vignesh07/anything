@@ -18,6 +18,9 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTo
     private var mode = Mode.hex
     private var generation = 0
     private var resets: [Date] = []
+    /// The user agreed to web rendering for this window only.
+    private var webAllowedOnce = false
+    private let shield = NSButton()
     private let container = NSView()
     private let statusLabel = NSTextField(labelWithString: "")
     private var content: NSView?
@@ -59,9 +62,8 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTo
         let bar = NSView()
         let divider = NSBox()
         divider.boxType = .separator
-        let shield = NSButton(
-            image: NSImage(systemSymbolName: "lock.shield", accessibilityDescription: "Sandboxed")!,
-            target: nil, action: #selector(AppDelegate.verifySandbox(_:)))
+        shield.image = NSImage(systemSymbolName: "lock.shield", accessibilityDescription: "Sandboxed")
+        shield.action = #selector(AppDelegate.verifySandbox(_:))
         shield.title = "Sandboxed"
         shield.imagePosition = .imageLeading
         shield.isBordered = false
@@ -106,10 +108,48 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTo
 
     required init?(coder: NSCoder) { fatalError() }
 
+    /// HTML and SVG can only be drawn by the web engine, which is the weaker of the two sandboxes.
+    private var needsWebEngine: Bool { info?.preview == "html" || info?.preview == "svg" }
+
     /// Whether the file has a richer view than text or hex.
     private var hasPreview: Bool {
         guard let info else { return false }
+        if needsWebEngine { return WebRendering.current != .never }
         return ["image", "pdf", "archive"].contains(info.kind) || info.preview != nil
+    }
+
+    /// The status bar always says which sandbox is handling the file on screen.
+    private func showTier(web: Bool) {
+        shield.title = web ? "Web sandbox" : "Sandboxed"
+        shield.image = NSImage(systemSymbolName: web ? "globe" : "lock.shield", accessibilityDescription: shield.title)
+        shield.toolTip = web
+            ? "Drawn by the system web engine in its own sandbox, with JavaScript off and network loads blocked. This is weaker than the strict sandbox used for everything else."
+            : "This file is parsed in a separate process with no network or disk access. Click to verify."
+    }
+
+    private func askToRender() {
+        let once = NSButton(title: "Render Once", target: self, action: #selector(renderOnce))
+        // Deliberately no default key: a stray Return must never grant consent.
+        let always = NSButton(title: "Always Render", target: self, action: #selector(renderAlways))
+        for b in [once, always] {
+            b.bezelStyle = .rounded
+            b.controlSize = .large
+        }
+        install(MessageView(
+            symbol: "globe", title: "Render this page?",
+            detail: "Pages are drawn by the system web engine in its own sandbox, with JavaScript off and all network loads blocked. That is a weaker guarantee than the strict sandbox used for everything else, so it is your call. Text shows the source without it.",
+            buttons: [once, always]))
+        statusLabel.stringValue = "Not rendered  ·  Nothing from this file has reached the web engine"
+    }
+
+    @objc private func renderOnce() {
+        webAllowedOnce = true
+        show(.preview)
+    }
+
+    @objc private func renderAlways() {
+        WebRendering.current = .always
+        show(.preview)
     }
 
     // MARK: Loading
@@ -179,6 +219,12 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTo
         let note = info.note
         let status: (String) -> Void = { [weak self] text in
             self?.statusLabel.stringValue = note.map { "\(text)  ·  \($0)" } ?? text
+        }
+        showTier(web: false)
+        if newMode == .preview, needsWebEngine {
+            guard WebRendering.current != .never else { return show(.text) }
+            guard WebRendering.current == .always || webAllowedOnce else { return askToRender() }
+            showTier(web: true)
         }
         switch (newMode, info.preview ?? info.kind) {
         case (.preview, "markdown"):

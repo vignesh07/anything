@@ -70,6 +70,12 @@ load, and every navigation after the first is refused.
 `scripts/test-html-isolation.sh` opens a hostile page against a logging server
 and fails if a single request arrives.
 
+Because that is a weaker guarantee than the strict sandbox, it is opt-in. An
+HTML or SVG file opens to a prompt (Render Once, or Always Render), and until
+you choose, nothing from the file reaches the web engine. View ▸ Render HTML and
+SVG switches between Ask Each Time, Always Allow and Never. The status bar always
+names the sandbox handling the file on screen: "Sandboxed" or "Web sandbox".
+
 ## Build
 
 Requires Xcode 15+ on Apple Silicon.

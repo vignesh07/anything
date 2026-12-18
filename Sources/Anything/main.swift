@@ -22,9 +22,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         applyAppearance()
     }
 
+    @objc func chooseWebRendering(_ sender: NSMenuItem) {
+        WebRendering.current = WebRendering(rawValue: sender.representedObject as? String ?? "") ?? .ask
+    }
+
     func validateMenuItem(_ item: NSMenuItem) -> Bool {
         if item.action == #selector(chooseAppearance(_:)) {
             item.state = item.representedObject as? String == appearanceChoice ? .on : .off
+        }
+        if item.action == #selector(chooseWebRendering(_:)) {
+            item.state = item.representedObject as? String == WebRendering.current.rawValue ? .on : .off
         }
         return true
     }
@@ -84,7 +91,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         let message = MessageView(
             symbol: "square.and.arrow.down.on.square", title: "Drop anything here",
             detail: "Any file, any size. It is read in a sandbox that has no network and no access to your disk.",
-            button: button)
+            buttons: [button])
         message.frame = drop.bounds
         message.autoresizingMask = [.width, .height]
         drop.addSubview(message)
@@ -148,6 +155,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
             return i
         })
         appearance.title = "Appearance"
+        let web = menu("Web Rendering", [("Ask Each Time", "ask"), ("Always Allow", "always"), ("Never", "never")].map { title, value in
+            let i = item(title, #selector(chooseWebRendering(_:)))
+            i.target = self
+            i.representedObject = value
+            return i
+        })
+        web.title = "Render HTML and SVG"
         let main = NSMenu()
         main.addItem(menu("Anything", [
             item("About Anything", #selector(NSApplication.orderFrontStandardAboutPanel(_:))),
@@ -182,6 +196,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
             item("Zoom to Fit", #selector(ImageContentView.zoomFit(_:)), "9"),
             .separator(),
             appearance,
+            web,
             .separator(),
             item("Enter Full Screen", #selector(NSWindow.toggleFullScreen(_:)), "f", [.command, .control]),
         ]))

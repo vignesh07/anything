@@ -33,6 +33,18 @@ final class Renderer {
     }
 }
 
+/// Whether files may be drawn by the web engine. Everything else in the app
+/// uses the strict sandbox; HTML and SVG can only be rendered by WebKit, which
+/// is a weaker guarantee, so the user decides.
+enum WebRendering: String {
+    case ask, always, never
+
+    static var current: WebRendering {
+        get { WebRendering(rawValue: UserDefaults.standard.string(forKey: "WebRendering") ?? "") ?? .ask }
+        set { UserDefaults.standard.set(newValue.rawValue, forKey: "WebRendering") }
+    }
+}
+
 protocol Findable: AnyObject {
     func find(_ query: String, backwards: Bool)
 }
@@ -85,7 +97,7 @@ class DropView: NSView {
 
 /// A centred symbol, headline and explanation; used for empty and error states.
 final class MessageView: NSView {
-    init(symbol: String, title: String, detail: String, button: NSButton? = nil) {
+    init(symbol: String, title: String, detail: String, buttons: [NSButton] = []) {
         super.init(frame: .zero)
         let icon = NSImageView()
         icon.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
@@ -99,12 +111,16 @@ final class MessageView: NSView {
         body.alignment = .center
         body.isSelectable = false
         var views: [NSView] = [icon, head, body]
-        if let button { views.append(button) }
+        if !buttons.isEmpty {
+            let row = NSStackView(views: buttons)
+            row.spacing = 10
+            views.append(row)
+        }
         let stack = NSStackView(views: views)
         stack.orientation = .vertical
         stack.spacing = 10
         stack.setCustomSpacing(18, after: icon)
-        if button != nil { stack.setCustomSpacing(20, after: body) }
+        if !buttons.isEmpty { stack.setCustomSpacing(20, after: body) }
         stack.translatesAutoresizingMaskIntoConstraints = false
         addSubview(stack)
         NSLayoutConstraint.activate([
