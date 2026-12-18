@@ -1,0 +1,270 @@
+import AppKit
+import Shared
+
+enum Mode: Int {
+    case preview, text, hex
+}
+
+/// One window per file. It opens the file read-only, passes the descriptor to
+/// the renderer, and from then on only ever displays what the renderer returns.
+final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSToolbarDelegate, NSMenuItemValidation {
+    static var all: [DocumentWindowController] = []
+    private static let modeItem = NSToolbarItem.Identifier("mode")
+    private static let searchItem = NSToolbarItem.Identifier("search")
+
+    let url: URL
+    private var docID = 0
+    private var info: DocInfo?
+    private var mode = Mode.hex
+    private var generation = 0
+    private var resets: [Date] = []
+    private let container = NSView()
+    private let statusLabel = NSTextField(labelWithString: "")
+    private var content: NSView?
+    private let modeControl = NSSegmentedControl(
+        labels: ["Preview", "Text", "Hex"], trackingMode: .selectOne, target: nil, action: nil)
+    private let search = NSSearchToolbarItem(itemIdentifier: DocumentWindowController.searchItem)
+
+    init(url: URL) {
+        self.url = url
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 980, height: 720),
+            styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: true)
+        super.init(window: window)
+        window.delegate = self
+        window.title = url.lastPathComponent
+        window.representedURL = url
+        window.minSize = NSSize(width: 480, height: 320)
+        window.tabbingIdentifier = "document"
+        window.toolbarStyle = .unified
+        window.center()
+        window.setFrameAutosaveName("Document")
+
+        modeControl.target = self
+        modeControl.action = #selector(modeChanged)
+        modeControl.segmentStyle = .separated
+        for i in 0..<3 { modeControl.setWidth(72, forSegment: i) }
+        search.searchField.placeholderString = "Find"
+        search.searchField.target = self
+        search.searchField.action = #selector(findNext(_:))
+        search.searchField.sendsWholeSearchString = true
+
+        let toolbar = NSToolbar(identifier: "document")
+        toolbar.delegate = self
+        toolbar.displayMode = .iconOnly
+        toolbar.centeredItemIdentifiers = [Self.modeItem]
+        window.toolbar = toolbar
+
+        let root = DropView(frame: window.contentLayoutRect)
+        let bar = NSView()
+        let divider = NSBox()
+        divider.boxType = .separator
+        let shield = NSButton(
+            image: NSImage(systemSymbolName: "lock.shield", accessibilityDescription: "Sandboxed")!,
+            target: nil, action: #selector(AppDelegate.verifySandbox(_:)))
+        shield.title = "Sandboxed"
+        shield.imagePosition = .imageLeading
+        shield.isBordered = false
+        shield.font = .systemFont(ofSize: 11)
+        shield.contentTintColor = .secondaryLabelColor
+        shield.toolTip = "This file is parsed in a separate process with no network or disk access. Click to verify."
+        statusLabel.font = .monospacedDigitSystemFont(ofSize: 11, weight: .regular)
+        statusLabel.textColor = .secondaryLabelColor
+        statusLabel.lineBreakMode = .byTruncatingTail
+        statusLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        for v in [container, bar, divider, statusLabel, shield] { v.translatesAutoresizingMaskIntoConstraints = false }
+        root.addSubview(container)
+        root.addSubview(bar)
+        bar.addSubview(divider)
+        bar.addSubview(statusLabel)
+        bar.addSubview(shield)
+        NSLayoutConstraint.activate([
+            container.topAnchor.constraint(equalTo: root.topAnchor),
+            container.leadingAnchor.constraint(equalTo: root.leadingAnchor),
+            container.trailingAnchor.constraint(equalTo: root.trailingAnchor),
+            container.bottomAnchor.constraint(equalTo: bar.topAnchor),
+            bar.leadingAnchor.constraint(equalTo: root.leadingAnchor),
+            bar.trailingAnchor.constraint(equalTo: root.trailingAnchor),
+            bar.bottomAnchor.constraint(equalTo: root.bottomAnchor),
+            bar.heightAnchor.constraint(equalToConstant: 26),
+            divider.topAnchor.constraint(equalTo: bar.topAnchor),
+            divider.leadingAnchor.constraint(equalTo: bar.leadingAnchor),
+            divider.trailingAnchor.constraint(equalTo: bar.trailingAnchor),
+            statusLabel.leadingAnchor.constraint(equalTo: bar.leadingAnchor, constant: 12),
+            statusLabel.centerYAnchor.constraint(equalTo: bar.centerYAnchor),
+            statusLabel.trailingAnchor.constraint(lessThanOrEqualTo: shield.leadingAnchor, constant: -12),
+            shield.trailingAnchor.constraint(equalTo: bar.trailingAnchor, constant: -12),
+            shield.centerYAnchor.constraint(equalTo: bar.centerYAnchor),
+        ])
+        window.contentView = root
+
+        NotificationCenter.default.addObserver(
+            self, selector: #selector(rendererReset), name: Renderer.didReset, object: nil)
+        Self.all.append(self)
+        load()
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    // MARK: Loading
+
+    private func load() {
+        generation += 1
+        let gen = generation
+        docID = 0
+        var isDirectory: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: url.path, isDirectory: &isDirectory) else {
+            return showMessage("questionmark.folder", "File not found", url.path)
+        }
+        if isDirectory.boolValue {
+            return showMessage("folder", "Folders can’t be previewed yet", "Drop a file from inside it instead.")
+        }
+        let handle: FileHandle
+        do {
+            handle = try FileHandle(forReadingFrom: url)
+        } catch {
+            return showMessage("lock", "Can’t open this file", error.localizedDescription)
+        }
+        let proxy = Renderer.shared.proxy { [weak self] in
+            guard let self, gen == self.generation, self.docID == 0 else { return }
+            self.showMessage("exclamationmark.triangle", "The renderer stopped", "It could not open this file. The app itself is unaffected.")
+        }
+        proxy.open(handle, name: url.lastPathComponent) { [weak self] id, data, error in
+            DispatchQueue.main.async {
+                guard let self, gen == self.generation else { return }
+                guard id != 0, let data, let info = try? JSONDecoder().decode(DocInfo.self, from: data) else {
+                    return self.showMessage("exclamationmark.triangle", "Can’t read this file", error ?? "Unknown error")
+                }
+                self.docID = id
+                self.info = info
+                self.window?.subtitle = "\(info.typeName) — \(byteString(info.size))"
+                let hasPreview = ["image", "pdf", "archive"].contains(info.kind)
+                self.modeControl.setEnabled(hasPreview, forSegment: Mode.preview.rawValue)
+                self.show(hasPreview ? .preview : info.kind == "text" ? .text : .hex)
+            }
+        }
+    }
+
+    private func install(_ view: NSView) {
+        content?.removeFromSuperview()
+        view.frame = container.bounds
+        view.autoresizingMask = [.width, .height]
+        container.addSubview(view)
+        content = view
+        window?.makeFirstResponder(view)
+    }
+
+    private func showMessage(_ symbol: String, _ title: String, _ detail: String) {
+        install(MessageView(symbol: symbol, title: title, detail: detail))
+        statusLabel.stringValue = ""
+        for i in 0..<3 { modeControl.setEnabled(false, forSegment: i) }
+    }
+
+    private func show(_ newMode: Mode) {
+        guard let info, docID != 0 else { return }
+        mode = newMode
+        modeControl.selectedSegment = newMode.rawValue
+        modeControl.setEnabled(true, forSegment: Mode.text.rawValue)
+        modeControl.setEnabled(true, forSegment: Mode.hex.rawValue)
+        let note = info.note
+        let status: (String) -> Void = { [weak self] text in
+            self?.statusLabel.stringValue = note.map { "\(text)  ·  \($0)" } ?? text
+        }
+        switch (newMode, info.kind) {
+        case (.preview, "image"):
+            install(ImageContentView(doc: docID, width: info.pixelWidth ?? 1, height: info.pixelHeight ?? 1, status: status))
+        case (.preview, "pdf"):
+            install(PDFContentView(doc: docID, pageSizes: info.pageSizes ?? [], status: status))
+        case (.preview, "archive"):
+            install(ArchiveContentView(doc: docID, status: status))
+        case (.text, _):
+            install(TextRowsView(doc: docID, fileSize: info.size, status: status))
+        default:
+            mode = .hex
+            modeControl.selectedSegment = Mode.hex.rawValue
+            install(HexRowsView(doc: docID, fileSize: info.size, status: status))
+        }
+    }
+
+    /// The renderer died, most likely on a malformed file. Reopen, but give up
+    /// if it keeps dying so one bad file cannot spin forever.
+    @objc private func rendererReset() {
+        resets = resets.filter { $0.timeIntervalSinceNow > -10 } + [Date()]
+        if resets.count > 3 {
+            generation += 1
+            docID = 0
+            return showMessage(
+                "exclamationmark.shield", "This file keeps crashing the renderer",
+                "The crash was contained in the sandbox. Nothing outside it was affected.")
+        }
+        load()
+    }
+
+    // MARK: Actions
+
+    @objc private func modeChanged() {
+        show(Mode(rawValue: modeControl.selectedSegment) ?? .hex)
+    }
+
+    @objc func showPreview(_ sender: Any?) { show(.preview) }
+    @objc func showText(_ sender: Any?) { show(.text) }
+    @objc func showHex(_ sender: Any?) { show(.hex) }
+
+    @objc func focusSearch(_ sender: Any?) {
+        window?.makeFirstResponder(search.searchField)
+    }
+
+    @objc func findNext(_ sender: Any?) { find(backwards: false) }
+    @objc func findPrevious(_ sender: Any?) { find(backwards: true) }
+
+    private func find(backwards: Bool) {
+        let query = search.searchField.stringValue
+        guard !query.isEmpty, info != nil, docID != 0 else { return }
+        // Search runs over the file's bytes, so it needs the text or hex view.
+        if !(content is Findable) { show(info?.kind == "binary" ? .hex : .text) }
+        (content as? Findable)?.find(query, backwards: backwards)
+    }
+
+    func validateMenuItem(_ item: NSMenuItem) -> Bool {
+        let ready = info != nil && docID != 0
+        switch item.action {
+        case #selector(showPreview(_:)):
+            item.state = mode == .preview && ready ? .on : .off
+            return ready && ["image", "pdf", "archive"].contains(info?.kind ?? "")
+        case #selector(showText(_:)):
+            item.state = mode == .text && ready ? .on : .off
+            return ready
+        case #selector(showHex(_:)):
+            item.state = mode == .hex && ready ? .on : .off
+            return ready
+        default:
+            return true
+        }
+    }
+
+    // MARK: Window and toolbar
+
+    func windowWillClose(_ notification: Notification) {
+        generation += 1
+        if docID != 0 { Renderer.shared.proxy.close(docID) }
+        NotificationCenter.default.removeObserver(self)
+        Self.all.removeAll { $0 === self }
+    }
+
+    func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
+        [.flexibleSpace, Self.modeItem, .flexibleSpace, Self.searchItem]
+    }
+
+    func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
+        toolbarDefaultItemIdentifiers(toolbar)
+    }
+
+    func toolbar(_ toolbar: NSToolbar, itemForItemIdentifier id: NSToolbarItem.Identifier,
+                 willBeInsertedIntoToolbar flag: Bool) -> NSToolbarItem? {
+        if id == Self.searchItem { return search }
+        let item = NSToolbarItem(itemIdentifier: id)
+        item.view = modeControl
+        item.label = "View"
+        return item
+    }
+}
