@@ -218,6 +218,10 @@ enum UITest {
             check("tabs: two files open as two tabs of one window",
                   tabbed.count == 2 && wait { tabbed[0].window?.tabbedWindows?.count == 2 },
                   "tabs=\(main { tabbed.first?.window?.tabbedWindows?.count ?? 0 })")
+            check("pool: two open files live in different renderer processes",
+                  wait { tabbed[0].testDocument != 0 && tabbed[1].testDocument != 0 }
+                      && main { Renderer.pool(of: tabbed[0].testDocument) != Renderer.pool(of: tabbed[1].testDocument) },
+                  "pools=\(main { tabbed.map { Renderer.pool(of: $0.testDocument) } })")
             check("tabs: the newest file is the selected tab", main { tabbed.first?.window?.tabGroup?.selectedWindow === tabbed.last?.window })
             main { (NSApp.delegate as? AppDelegate)?.open([tabA]) }
             check("tabs: reopening a file selects its tab instead of adding one",

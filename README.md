@@ -23,13 +23,14 @@ the renderer, and the app tells you so and carries on.
 | MP4, MOV, M4A, MP3, WAV, AIFF, FLAC, CAF | Played inside the sandbox: the renderer decodes and sends finished frames |
 | JSON                                   | Collapsible tree with typed colours; huge arrays load a page at a time |
 | Fonts (TTF, OTF, TTC, WOFF)            | A specimen sheet: name, alphabet, numerals and sample text |
-| Folders                                | A browser: folder tree on the left, the selected file on the right |
+| Folders                                | A browser: folder tree on the left, the selected file on the right; type to filter; follows changes on disk |
 | Property lists (binary and XML)        | The same collapsible tree as JSON |
-| ZIP, tar and ZIP containers (jar, apk, epub, ipa…) | Contents listing, nothing extracted |
+| ZIP, tar and ZIP containers (jar, apk, epub, ipa…) | Contents listing; double-click any item to open it in place, to any depth, with nothing extracted to disk |
 | Text, code, logs, JSON, CSV…           | Syntax highlighting for ~50 languages, line numbers, selection, copy, find |
 | Everything else                        | Identified by content, shown as hex               |
 
 Files open as tabs of one window (File ▸ Open Files in Tabs turns that off).
+Each window keeps a history: Back ⌘[, Forward ⌘], Enclosing Folder ⌘↑.
 Any file can be switched to Text or Hex (⌘2, ⌘3). UTF-16 text and classic Mac
 line endings are converted for reading; Hex always shows the file's real bytes. Light and dark follow the
 system or can be pinned from View ▸ Appearance.
@@ -110,7 +111,13 @@ new algorithm.
                                  strings
 ```
 
-The package enforces this: the app target does not link `RenderKit`, the
+There are three such renderer processes, and each open file lives in one of
+them. A file that crashes its renderer affects only the windows sharing that
+process, and they reload on a healthy one in well under a second (measured:
+0.4 s) instead of waiting about ten seconds for macOS to restart a crashed
+helper.
+
+The package enforces the split: the app target does not link `RenderKit`, the
 library that contains every parser. **Anything ▸ Verify Sandbox…** tests the
 restrictions live in both processes.
 

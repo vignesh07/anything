@@ -189,6 +189,7 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTo
     var testSidebar: FolderSidebar? { sidebar }
     var testAfterSend: (() -> Void)?
     var testCanGoBack: Bool { !backStack.isEmpty }
+    var testDocument: Int { docID }
 
     /// Seconds since this process was created, from the kernel's own record of when that was.
     private static func processAge() -> Double {
@@ -323,8 +324,9 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTo
 
     private func send(_ handle: FileHandle, gen: Int) {
         let proxy = Renderer.shared.proxy { [weak self] in
+            // The renderer died while opening this file: try again, which picks a healthy one.
             guard let self, gen == self.generation, self.docID == 0 else { return }
-            self.showMessage("exclamationmark.triangle", "The renderer stopped", "It could not open this file. The app itself is unaffected.")
+            self.recover()
         }
         proxy.open(handle, name: url.lastPathComponent) { [weak self] id, data, error in
             DispatchQueue.main.async {
@@ -489,7 +491,15 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTo
 
     /// The renderer died, most likely on a malformed file. Reopen, but give up
     /// if it keeps dying so one bad file cannot spin forever.
-    @objc private func rendererReset() {
+    @objc private func rendererReset(_ note: Notification) {
+        // Only windows whose file lived in the renderer that died are affected.
+        guard docID != 0, note.userInfo?["pool"] as? Int == Renderer.pool(of: docID) else { return }
+        recover()
+    }
+
+    /// Reloads after the renderer holding this window's file died. The reload lands on a healthy
+    /// renderer, so it is immediate.
+    private func recover() {
         resets = resets.filter { $0.timeIntervalSinceNow > -10 } + [Date()]
         if resets.count > 3 {
             generation += 1
@@ -498,10 +508,8 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTo
                 "exclamationmark.shield", "This file keeps crashing the renderer",
                 "The crash was contained in the sandbox. Nothing outside it was affected.")
         }
-        // macOS waits several seconds before restarting a crashed helper. Say so, rather than
-        // leaving a window that looks alive but cannot load anything; `load` replaces this.
-        showMessage("arrow.clockwise", "Restarting the renderer",
-                    "It stopped while reading a file. The crash stayed inside the sandbox, and this window will reload by itself in a few seconds.")
+        showMessage("arrow.clockwise", "Reloading",
+                    "The renderer stopped while reading this file. The crash stayed inside its sandbox; reopening on another renderer.")
         load()
     }
 

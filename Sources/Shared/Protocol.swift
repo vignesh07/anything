@@ -1,7 +1,8 @@
 import Foundation
 import IOSurface
 
-public let rendererServiceName = "app.anything.Anything.Renderer"
+/// The pool of identical renderer services bundled with the app.
+public let rendererServiceNames = ["app.anything.Anything.Renderer", "app.anything.Anything.Renderer2", "app.anything.Anything.Renderer3"]
 
 /// The only channel between the UI app and the sandboxed renderer.
 /// The app hands over a read-only file descriptor; everything that comes back
