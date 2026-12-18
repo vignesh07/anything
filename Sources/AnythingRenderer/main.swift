@@ -1,0 +1,123 @@
+import Foundation
+import RenderKit
+import Shared
+
+// The sandboxed renderer. Its only entitlement is the App Sandbox itself:
+// no network, no file access. It sees a file solely through the read-only
+// descriptor the app passes in, and answers with inert data.
+
+final class Session: NSObject, RendererXPC {
+    private var docs: [Int: Document] = [:]
+    private var nextID = 1
+    private let lock = NSLock()
+    private let work = DispatchQueue(label: "renderer.work", qos: .userInitiated, attributes: .concurrent)
+
+    private func doc(_ id: Int) -> Document? {
+        lock.lock()
+        defer { lock.unlock() }
+        return docs[id]
+    }
+
+    func closeAll() {
+        lock.lock()
+        let all = docs.values
+        docs.removeAll()
+        lock.unlock()
+        all.forEach { $0.close() }
+    }
+
+    func open(_ file: FileHandle, name: String, reply: @escaping (Int, Data?, String?) -> Void) {
+        work.async { [self] in
+            do {
+                let d = try Document(fd: dup(file.fileDescriptor), name: name)
+                lock.lock()
+                let id = nextID
+                nextID += 1
+                docs[id] = d
+                lock.unlock()
+                reply(id, try? JSONEncoder().encode(d.info), nil)
+            } catch {
+                reply(0, nil, "\(error)")
+            }
+        }
+    }
+
+    func close(_ doc: Int) {
+        lock.lock()
+        let d = docs.removeValue(forKey: doc)
+        lock.unlock()
+        d?.close()
+    }
+
+    func bytes(_ doc: Int, offset: Int64, count: Int, reply: @escaping (Data?) -> Void) {
+        guard let d = self.doc(doc) else { return reply(nil) }
+        reply(d.file.data(offset: Int(offset), count: min(count, 1 << 20)))
+    }
+
+    func textStatus(_ doc: Int, reply: @escaping (Int, Int, Int64, Bool) -> Void) {
+        guard let d = self.doc(doc) else { return reply(0, 0, 0, true) }
+        let s = d.text.status()
+        reply(s.rows, s.lines, Int64(s.indexed), s.done)
+    }
+
+    func textRows(_ doc: Int, start: Int, count: Int, reply: @escaping ([String], [Int]) -> Void) {
+        guard let d = self.doc(doc) else { return reply([], []) }
+        work.async {
+            let r = d.text.rows(start: start, count: min(count, 50_000))
+            reply(r.rows, r.lines)
+        }
+    }
+
+    func find(_ doc: Int, needle: Data, from: Int64, backwards: Bool,
+              reply: @escaping (Int64, Int, Int, Int) -> Void) {
+        guard let d = self.doc(doc) else { return reply(-1, 0, 0, 0) }
+        work.async {
+            if let m = d.find([UInt8](needle), from: Int(from), backwards: backwards) {
+                reply(Int64(m.offset), m.row, m.column, m.length)
+            } else {
+                reply(-1, 0, 0, 0)
+            }
+        }
+    }
+
+    func image(_ doc: Int, maxPixel: Int, reply: @escaping (Data?, Int, Int, Int) -> Void) {
+        guard let d = self.doc(doc) else { return reply(nil, 0, 0, 0) }
+        work.async {
+            guard let b = d.image(maxPixel: maxPixel) else { return reply(nil, 0, 0, 0) }
+            reply(b.data, b.width, b.height, b.bytesPerRow)
+        }
+    }
+
+    func pdfPage(_ doc: Int, page: Int, pixelWidth: Int, reply: @escaping (Data?, Int, Int, Int) -> Void) {
+        guard let d = self.doc(doc) else { return reply(nil, 0, 0, 0) }
+        work.async {
+            guard let b = d.pdfPage(page, pixelWidth: pixelWidth) else { return reply(nil, 0, 0, 0) }
+            reply(b.data, b.width, b.height, b.bytesPerRow)
+        }
+    }
+
+    func archive(_ doc: Int, reply: @escaping (Data?) -> Void) {
+        guard let d = self.doc(doc) else { return reply(nil) }
+        work.async { reply(try? JSONEncoder().encode(d.archiveEntries())) }
+    }
+
+    func probeSandbox(reply: @escaping ([String: Bool]) -> Void) {
+        reply(SandboxProbe.run())
+    }
+}
+
+final class ListenerDelegate: NSObject, NSXPCListenerDelegate {
+    func listener(_ listener: NSXPCListener, shouldAcceptNewConnection connection: NSXPCConnection) -> Bool {
+        let session = Session()
+        connection.exportedInterface = NSXPCInterface(with: RendererXPC.self)
+        connection.exportedObject = session
+        connection.invalidationHandler = { session.closeAll() }
+        connection.resume()
+        return true
+    }
+}
+
+let delegate = ListenerDelegate()
+let listener = NSXPCListener.service()
+listener.delegate = delegate
+listener.resume()
