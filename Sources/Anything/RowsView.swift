@@ -61,6 +61,11 @@ class RowsView: NSView {
         didScroll()
     }
 
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        needsDisplay = true
+    }
+
     /// Hook for subclasses to refresh their status text.
     func didScroll() {}
 

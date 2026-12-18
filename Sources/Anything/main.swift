@@ -1,11 +1,37 @@
 import AppKit
 import Shared
 
-final class AppDelegate: NSObject, NSApplicationDelegate {
+final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     private var welcome: NSWindow?
+
+    /// "system" follows macOS; "light" and "dark" pin the whole app.
+    private var appearanceChoice: String {
+        UserDefaults.standard.string(forKey: "Appearance") ?? "system"
+    }
+
+    private func applyAppearance() {
+        switch appearanceChoice {
+        case "light": NSApp.appearance = NSAppearance(named: .aqua)
+        case "dark": NSApp.appearance = NSAppearance(named: .darkAqua)
+        default: NSApp.appearance = nil
+        }
+    }
+
+    @objc func chooseAppearance(_ sender: NSMenuItem) {
+        UserDefaults.standard.set(sender.representedObject as? String ?? "system", forKey: "Appearance")
+        applyAppearance()
+    }
+
+    func validateMenuItem(_ item: NSMenuItem) -> Bool {
+        if item.action == #selector(chooseAppearance(_:)) {
+            item.state = item.representedObject as? String == appearanceChoice ? .on : .off
+        }
+        return true
+    }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.mainMenu = makeMenu()
+        applyAppearance()
         if CommandLine.arguments.contains("--selftest") { return SelfTest.run() }
         if DocumentWindowController.all.isEmpty { showWelcome() }
         NSApp.activate(ignoringOtherApps: true)
@@ -115,6 +141,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             top.submenu = m
             return top
         }
+        let appearance = menu("Appearance", ["System", "Light", "Dark"].map { name in
+            let i = item(name, #selector(chooseAppearance(_:)))
+            i.target = self
+            i.representedObject = name.lowercased()
+            return i
+        })
+        appearance.title = "Appearance"
         let main = NSMenu()
         main.addItem(menu("Anything", [
             item("About Anything", #selector(NSApplication.orderFrontStandardAboutPanel(_:))),
@@ -147,6 +180,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             item("Zoom Out", #selector(RowsView.zoomOut(_:)), "-"),
             item("Actual Size", #selector(RowsView.zoomActual(_:)), "0"),
             item("Zoom to Fit", #selector(ImageContentView.zoomFit(_:)), "9"),
+            .separator(),
+            appearance,
             .separator(),
             item("Enter Full Screen", #selector(NSWindow.toggleFullScreen(_:)), "f", [.command, .control]),
         ]))
