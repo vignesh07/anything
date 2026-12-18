@@ -176,6 +176,21 @@ enum UITest {
             }
             shut(mdDoc)
 
+            // --- Tabs: files opened through the app join one window; reopening one does not duplicate it
+            let tabA = file("tab-a.txt", "first\n"), tabB = file("tab-b.txt", "second\n")
+            main { (NSApp.delegate as? AppDelegate)?.open([tabA, tabB]) }
+            let tabbed = main { DocumentWindowController.all.filter { [tabA, tabB].contains($0.url) } }
+            check("tabs: two files open as two tabs of one window",
+                  tabbed.count == 2 && wait { tabbed[0].window?.tabbedWindows?.count == 2 },
+                  "tabs=\(main { tabbed.first?.window?.tabbedWindows?.count ?? 0 })")
+            check("tabs: the newest file is the selected tab", main { tabbed.first?.window?.tabGroup?.selectedWindow === tabbed.last?.window })
+            main { (NSApp.delegate as? AppDelegate)?.open([tabA]) }
+            check("tabs: reopening a file selects its tab instead of adding one",
+                  main { DocumentWindowController.all.filter { $0.url == tabA }.count == 1 && tabbed[0].window?.tabGroup?.selectedWindow === tabbed[0].window })
+            main { tabbed[1].window?.performClose(nil) }
+            check("tabs: closing a tab leaves the other open", wait { DocumentWindowController.all.filter { [tabA, tabB].contains($0.url) }.count == 1 })
+            tabbed.prefix(1).forEach(shut)
+
             // --- Folder: lists contents, folders first
             let folder = tmp.appendingPathComponent("ui-folder")
             try? FileManager.default.removeItem(at: folder)

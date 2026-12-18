@@ -41,6 +41,8 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTo
         window.representedURL = url
         window.minSize = NSSize(width: 480, height: 320)
         window.tabbingIdentifier = "document"
+        window.tabbingMode = .preferred
+        window.tab.title = url.lastPathComponent
         window.isRestorable = false
         window.toolbarStyle = .unified
         window.center()

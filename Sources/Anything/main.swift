@@ -30,6 +30,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         if item.action == #selector(chooseAppearance(_:)) {
             item.state = item.representedObject as? String == appearanceChoice ? .on : .off
         }
+        if item.action == #selector(toggleOpenInTabs(_:)) { item.state = opensInTabs ? .on : .off }
         if item.action == #selector(chooseWebRendering(_:)) {
             item.state = item.representedObject as? String == WebRendering.current.rawValue ? .on : .off
         }
@@ -51,13 +52,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
 
     func applicationSupportsSecureRestorableState(_ app: NSApplication) -> Bool { false }
 
+    /// Files open as tabs of the frontmost document window unless the user prefers separate windows.
+    private var opensInTabs: Bool { UserDefaults.standard.object(forKey: "OpenInTabs") as? Bool ?? true }
+
+    @objc func toggleOpenInTabs(_ sender: Any?) { UserDefaults.standard.set(!opensInTabs, forKey: "OpenInTabs") }
+
     func open(_ urls: [URL]) {
         for url in urls {
             if let existing = DocumentWindowController.all.first(where: { $0.url == url }) {
+                // Already open: bring its tab forward rather than opening it twice.
                 existing.window?.makeKeyAndOrderFront(nil)
                 continue
             }
-            DocumentWindowController(url: url).showWindow(nil)
+            // The window that should receive the new tab, found before the new one exists.
+            let host = (NSApp.keyWindow?.windowController as? DocumentWindowController)?.window
+                ?? DocumentWindowController.all.last?.window
+            let controller = DocumentWindowController(url: url)
+            if opensInTabs, let host, let window = controller.window {
+                host.addTabbedWindow(window, ordered: .above)
+                window.makeKeyAndOrderFront(nil)
+            } else {
+                controller.showWindow(nil)
+            }
             NSDocumentController.shared.noteNewRecentDocumentURL(url)
         }
         if !DocumentWindowController.all.isEmpty {
@@ -175,6 +191,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         ]))
         main.addItem(menu("File", [
             item("Open…", #selector(openDocument(_:)), "o"),
+            item("Open in New Tab…", #selector(openDocument(_:)), "t"),
+            {
+                let i = item("Open Files in Tabs", #selector(toggleOpenInTabs(_:)))
+                i.target = self
+                return i
+            }(),
             .separator(),
             item("Close", #selector(NSWindow.performClose(_:)), "w"),
         ]))
@@ -201,9 +223,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
             .separator(),
             item("Enter Full Screen", #selector(NSWindow.toggleFullScreen(_:)), "f", [.command, .control]),
         ]))
+        // macOS adds Show Tab Bar, Merge All Windows and Move Tab to New Window to this menu itself.
         let window = menu("Window", [
             item("Minimize", #selector(NSWindow.performMiniaturize(_:)), "m"),
             item("Zoom", #selector(NSWindow.performZoom(_:))),
+            .separator(),
+            item("Show Next Tab", #selector(NSWindow.selectNextTab(_:)), "}"),
+            item("Show Previous Tab", #selector(NSWindow.selectPreviousTab(_:)), "{"),
+            item("Show All Tabs", #selector(NSWindow.toggleTabOverview(_:)), "\\", [.command, .shift]),
         ])
         main.addItem(window)
         NSApp.windowsMenu = window.submenu
