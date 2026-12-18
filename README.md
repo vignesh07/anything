@@ -50,9 +50,14 @@ page cache, best of three. Reproduce with `swift run -c release AnythingBench <f
 
 | Task | Anything, one core | Anything, all cores | Reference (one thread) |
 | --- | --- | --- | --- |
-| Index every line | 185 ms (23 GB/s) | 36 ms (120 GB/s) | `wc -l`: 2,967 ms (1.45 GB/s) |
-| Case-insensitive search, rare needle | 202 ms (21 GB/s) | 50 ms (86 GB/s) | ripgrep 14 `-i -F`: 918 ms (4.7 GB/s) |
-| Case-insensitive search, worst-case needle | 495 ms (8.7 GB/s) | 91 ms (47 GB/s) | ripgrep 14 `-i -F`: 926 ms (4.6 GB/s); `grep -F`: 11,115 ms |
+| Index every line | 184 ms (23 GB/s) | 33 ms (130 GB/s) | `wc -l`: 3,010 ms; ripgrep 16 counting lines: 1,094 ms |
+| Case-insensitive search, rare needle | 200 ms (21 GB/s) | 45 ms (96 GB/s) | ripgrep 16 `-i -F`: 654 ms (6.6 GB/s) |
+| Case-insensitive search, needle of common letters | 512 ms (8.4 GB/s) | 125 ms (34 GB/s) | ripgrep 16 `-i -F`: 677 ms (6.4 GB/s) |
+| Case-insensitive search, long needle sharing a prefix with real text | 208 ms (21 GB/s) | 52 ms (82 GB/s) | ripgrep 16 `-i -F`: 1,022 ms (4.2 GB/s) |
+
+ripgrep here is the native arm64 build of 16.0.0. Its case-sensitive search is
+faster than its case-insensitive one (375–613 ms on these needles); Anything
+always searches case-insensitively.
 
 **Structured files: time until the view can be shown**
 
@@ -61,20 +66,38 @@ page cache, best of three. Reproduce with `swift run -c release AnythingBench <f
 | 60 MB JSON, 4.8 million values | 103 ms to a browsable tree | `jq length`: 799 ms; Python `json.load`: 587 ms |
 | 330 MB CSV, 2.4 million records | 194 ms until every row is addressable | Python `csv.reader`: 2,073 ms |
 
-**Whole app**
+**Whole app: opening a large log, app not running beforehand**
 
-| Measure | Anything | Reference |
+| App | 0.52 GB: window / idle / memory | 4.29 GB: window / idle / memory |
 | --- | --- | --- |
-| Memory with a 0.52 GB log open | 57 MB (app and renderer together) | TextEdit: 529 MB |
-| Launch to first content, app not running | 350–500 ms for PDF, image, JSON, Excel and source files; 420–730 ms for the 4.29 GB log | not measured for other apps |
+| Anything | 0.2 s / 1.4 s / 57 MB | 0.5 s / 1.6 s / 59 MB |
+| Hex Fiend 2.18 | 0.9 s / 2.3 s / 85 MB | 0.5 s / 1.2 s / 39 MB |
+| klogg 22.06 (Intel build under Rosetta) | 0.7 s / 1.7 s / 216 MB | 0.6 s / 2.8 s / 400 MB |
+| TextEdit | 1.9 s / 3.3 s / 529 MB | not attempted |
+
+"Idle" is when the app stops using CPU after its window appears, sampled about
+every 0.3 s, so it is good to roughly half a second and includes about 0.6 s of
+measurement floor. Memory is the physical footprint of all the app's processes.
+Launch to first content, timed inside Anything itself, is 340–510 ms for a
+12 KB source file and for the 4.29 GB log alike; most of that is macOS starting
+any app.
+
+**Folders**
+
+| Reading a folder of 100,000 files | Time |
+| --- | --- |
+| Anything (`getattrlistbulk`) | 77 ms |
+| `FileManager` with sizes and dates | 574 ms |
+| `FileManager` plus a localized kind per file | 2,790 ms |
 
 Read these with care. Everything was cached, so this measures memory speed, not
-disk; a cold file is limited by the SSD. The ripgrep here is an Intel build
-running under Rosetta, so a native build would be faster than shown, and
-ripgrep does far more than literal search. No other large-file viewer (Sublime
-Text, Hex Fiend, klogg, lnav) was measured. The techniques are known ones
-(vectorised newline masks, Muła's two-byte filter, rare-byte selection) applied
-to one file in parallel; nothing here is claimed as a new algorithm.
+disk; a cold file is limited by the SSD, and no cold run was made. One machine
+and one synthetic log. Hex Fiend opens the 4.29 GB file as fast as Anything and
+in less memory; it is a hex editor and builds no line index. Sublime Text was
+not measured. ripgrep does far more than literal search. The techniques are
+known ones (vectorised newline masks, Muła's two-byte filter, rare-byte
+selection, bulk directory reads) applied carefully; nothing here is claimed as a
+new algorithm.
 
 ## How the sandbox works
 
