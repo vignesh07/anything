@@ -12,8 +12,9 @@ public let rendererServiceName = "app.anything.Anything.Renderer"
     func bytes(_ doc: Int, offset: Int64, count: Int, reply: @escaping (Data?) -> Void)
     /// reply: (rows indexed, lines seen, bytes indexed, finished)
     func textStatus(_ doc: Int, reply: @escaping (Int, Int, Int64, Bool) -> Void)
-    /// reply: (row strings, line number per row; 0 marks the continuation of a long line)
-    func textRows(_ doc: Int, start: Int, count: Int, reply: @escaping ([String], [Int]) -> Void)
+    /// reply: (row strings, line number per row with 0 marking the continuation of a
+    /// long line, colour spans as UInt16s: per row a count then (start, length, token) triples)
+    func textRows(_ doc: Int, start: Int, count: Int, reply: @escaping ([String], [Int], Data) -> Void)
     /// reply: (byte offset or -1, row, UTF-16 column in row, UTF-16 length)
     func find(_ doc: Int, needle: Data, from: Int64, backwards: Bool, reply: @escaping (Int64, Int, Int, Int) -> Void)
     /// reply: (BGRA premultiplied sRGB pixels, width, height, bytesPerRow)

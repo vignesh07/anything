@@ -13,6 +13,31 @@ final class TextRowsView: RowsView, Findable, NSMenuItemValidation {
     private struct Chunk {
         var rows: [String]
         var lines: [Int]
+        /// Per row: (start, length, token) in UTF-16 units.
+        var spans: [[(Int, Int, Int)]]
+    }
+
+    /// Unpacks the renderer's span stream, discarding anything out of range.
+    private static func unpack(_ data: Data, rows: [String]) -> [[(Int, Int, Int)]] {
+        var raw = [UInt16](repeating: 0, count: data.count / 2)
+        _ = raw.withUnsafeMutableBytes { data.copyBytes(to: $0) }
+        var out: [[(Int, Int, Int)]] = []
+        var p = 0
+        for text in rows {
+            guard p < raw.count else { break }
+            let n = Int(raw[p])
+            p += 1
+            guard p + n * 3 <= raw.count else { break }
+            let length = text.utf16.count
+            var spans: [(Int, Int, Int)] = []
+            for k in 0..<n {
+                let at = Int(raw[p + k * 3]), len = Int(raw[p + k * 3 + 1])
+                if len > 0, at + len <= length { spans.append((at, len, Int(raw[p + k * 3 + 2]))) }
+            }
+            p += n * 3
+            out.append(spans)
+        }
+        return out
     }
 
     private static let chunkRows = 256
@@ -81,12 +106,12 @@ final class TextRowsView: RowsView, Findable, NSMenuItemValidation {
     private func fetch(_ c: Int) {
         guard !pending.contains(c) else { return }
         pending.insert(c)
-        Renderer.shared.proxy.textRows(doc, start: c * Self.chunkRows, count: Self.chunkRows) { [weak self] rows, lines in
+        Renderer.shared.proxy.textRows(doc, start: c * Self.chunkRows, count: Self.chunkRows) { [weak self] rows, lines, spans in
             DispatchQueue.main.async {
                 guard let self else { return }
                 self.pending.remove(c)
                 guard rows.count == lines.count, !rows.isEmpty else { return }
-                self.chunks[c] = Chunk(rows: rows, lines: lines)
+                self.chunks[c] = Chunk(rows: rows, lines: lines, spans: Self.unpack(spans, rows: rows))
                 if self.chunks.count > 64 {
                     let here = Int(self.top) / Self.chunkRows
                     let far = self.chunks.keys.sorted { abs($0 - here) > abs($1 - here) }.prefix(24)
@@ -168,7 +193,17 @@ final class TextRowsView: RowsView, Findable, NSMenuItemValidation {
                 NSColor.selectedTextBackgroundColor.setFill()
                 NSRect(x: textX + x0, y: y, width: max(x1 - x0, 0), height: rowHeight).fill()
             }
-            NSAttributedString(string: shown, attributes: attrs).draw(at: NSPoint(x: textX, y: y + 1))
+            let styled = NSMutableAttributedString(string: shown, attributes: attrs)
+            if let spans = chunks[r / Self.chunkRows]?.spans[safe: r % Self.chunkRows], !spans.isEmpty {
+                let hasTabs = shown.utf16.count != text.utf16.count
+                for (at, length, token) in spans {
+                    guard let color = Theme.color(token) else { continue }
+                    let lo = hasTabs ? displayIndex(text, at) : at
+                    let hi = hasTabs ? displayIndex(text, at + length) : at + length
+                    styled.addAttribute(.foregroundColor, value: color, range: NSRange(location: lo, length: hi - lo))
+                }
+            }
+            styled.draw(at: NSPoint(x: textX, y: y + 1))
             if lineNumber > 0 { numbers.append((lineNumber, y)) }
         }
         contentWidth = gutter + pad * 2 + CGFloat(maxColumns) * charWidth
@@ -241,7 +276,7 @@ final class TextRowsView: RowsView, Findable, NSMenuItemValidation {
         var out = ""
         func step(_ from: Int) {
             let n = min(20_000, b.row - from + 1)
-            Renderer.shared.proxy.textRows(doc, start: from, count: n) { [weak self] rows, lines in
+            Renderer.shared.proxy.textRows(doc, start: from, count: n) { [weak self] rows, lines, _ in
                 DispatchQueue.main.async {
                     guard self != nil, rows.count == lines.count else { return }
                     for (i, text) in rows.enumerated() {

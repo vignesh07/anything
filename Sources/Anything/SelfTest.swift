@@ -60,7 +60,7 @@ enum SelfTest {
                 check("text: indexed 400,000 rows", rows == 400_000,
                       String(format: "%.0f ms for %@", Date().timeIntervalSince(started) * 1000, byteString(info?.size ?? 0)))
                 let tail: [String]? = wait("rows") { reply in
-                    proxy.textRows(id, start: 399_999, count: 4) { r, _ in reply(r) }
+                    proxy.textRows(id, start: 399_999, count: 4) { r, _, _ in reply(r) }
                 }
                 check("text: random access to last row", tail == ["entry 399999 the quick brown fox"])
                 let match: (Int64, Int, Int)? = wait("find") { reply in

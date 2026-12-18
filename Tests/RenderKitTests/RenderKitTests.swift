@@ -38,7 +38,8 @@ final class RenderKitTests: XCTestCase {
 
     func allRows(_ d: Document) -> (rows: [String], lines: [Int]) {
         let t = indexed(d)
-        return t.rows(start: 0, count: t.status().rows)
+        let r = t.rows(start: 0, count: t.status().rows)
+        return (r.rows, r.lines)
     }
 
     // MARK: Text rows
@@ -239,5 +240,86 @@ final class RenderKitTests: XCTestCase {
     func testDirectoryIsRejected() {
         let fd = Darwin.open(dir.path, O_RDONLY)
         XCTAssertThrowsError(try Document(fd: fd, name: "dir"))
+    }
+}
+
+final class HighlightTests: XCTestCase {
+    var dir: URL!
+
+    override func setUpWithError() throws {
+        dir = FileManager.default.temporaryDirectory.appendingPathComponent("anything-hl-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    }
+
+    override func tearDownWithError() throws { try? FileManager.default.removeItem(at: dir) }
+
+    /// Returns, per row, the highlighted substrings with their token.
+    func tokens(_ name: String, _ text: String, start: Int = 0, count: Int = 1000) throws -> [[String]] {
+        let url = dir.appendingPathComponent(name)
+        try Data(text.utf8).write(to: url)
+        let d = try Document(fd: Darwin.open(url.path, O_RDONLY), name: name)
+        let t = d.text
+        while !t.status().done { usleep(1000) }
+        let r = t.rows(start: start, count: count)
+        var out: [[String]] = []
+        var p = 0
+        for row in r.rows {
+            guard p < r.spans.count else { out.append([]); continue }
+            let n = Int(r.spans[p])
+            p += 1
+            let units = Array(row.utf16)
+            var found: [String] = []
+            for k in 0..<n {
+                let at = Int(r.spans[p + k * 3]), len = Int(r.spans[p + k * 3 + 1])
+                let tok = Tok(rawValue: r.spans[p + k * 3 + 2])!
+                found.append("\(tok):" + String(decoding: units[at..<(at + len)], as: UTF16.self))
+            }
+            p += n * 3
+            out.append(found)
+        }
+        return out
+    }
+
+    func testSwiftTokens() throws {
+        let rows = try tokens("a.swift", "let x = foo(\"hi\", 42) // done\nfinal class Thing: Base {}")
+        XCTAssertEqual(rows[0], ["keyword:let", "function:foo", "string:\"hi\"", "number:42", "comment:// done"])
+        XCTAssertEqual(rows[1], ["keyword:final", "keyword:class", "type:Thing", "type:Base"])
+    }
+
+    func testBlockCommentStateSurvivesCheckpoints() throws {
+        // The comment spans more rows than one index checkpoint covers.
+        let text = "/* start\n" + String(repeating: "let hidden = 1\n", count: 3000) + "end */ let shown = 2\n"
+        let rows = try tokens("b.swift", text, start: 2500, count: 600)
+        XCTAssertEqual(rows[0], ["comment:let hidden = 1"])
+        XCTAssertEqual(rows[500], ["comment:let hidden = 1"])
+        XCTAssertEqual(rows.last, ["comment:end */", "keyword:let", "number:2"])
+    }
+
+    func testMultilineStringAndEscapes() throws {
+        let rows = try tokens("a.py", "x = \"\"\"doc\nstill # not comment\n\"\"\" + 'a\\'b' # real")
+        XCTAssertEqual(rows[0], ["string:\"\"\"doc"])
+        XCTAssertEqual(rows[1], ["string:still # not comment"])
+        XCTAssertEqual(rows[2], ["string:\"\"\"", "string:'a\\'b'", "comment:# real"])
+    }
+
+    func testJSONKeysAndValues() throws {
+        let rows = try tokens("a.json", "{\"name\": \"v\", \"n\": 1.5, \"ok\": true}")
+        XCTAssertEqual(rows[0], ["key:\"name\"", "string:\"v\"", "key:\"n\"", "number:1.5", "key:\"ok\"", "number:true"])
+    }
+
+    func testMarkup() throws {
+        let rows = try tokens("a.html", "<a href=\"x\">t &amp; u</a><!-- c\nstill --><br>")
+        XCTAssertEqual(rows[0], ["tag:<a", "key:href", "string:\"x\"", "number:&amp;", "tag:</a", "comment:<!-- c"])
+        XCTAssertEqual(rows[1], ["comment:still -->", "tag:<br"])
+    }
+
+    func testUnknownAndBinaryFilesGetNoSpans() throws {
+        XCTAssertEqual(try tokens("notes.txt", "let x = 1"), [[]])
+        XCTAssertEqual(try tokens("data.swift", "let x\u{0}= 1"), [[]])
+    }
+
+    func testNonASCIITextKeepsSpansAligned() throws {
+        let rows = try tokens("u.swift", "let s = \"héllo 😀\" // ünï")
+        XCTAssertEqual(rows[0], ["keyword:let", "string:\"héllo 😀\"", "comment:// ünï"])
     }
 }

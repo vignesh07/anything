@@ -13,6 +13,8 @@ public final class TextIndex {
         var offset: Int
         var line: Int
         var cont: Bool
+        /// Lexer state at the start of the row; 0 when not highlighting.
+        var lex: UInt8 = 0
     }
 
     struct Row {
@@ -23,6 +25,7 @@ public final class TextIndex {
     }
 
     let file: MappedFile
+    let language: Language?
     private let lock = NSLock()
     private var checkpoints: [State] = []
     private var rowCount = 0
@@ -31,8 +34,11 @@ public final class TextIndex {
     private var done = false
     private var cancelled = false
 
-    public init(file: MappedFile) {
+    public convenience init(file: MappedFile) { self.init(file: file, language: nil) }
+
+    init(file: MappedFile, language: Language?) {
         self.file = file
+        self.language = language
         let thread = Thread { [self] in build() }
         thread.qualityOfService = .userInitiated
         thread.start()
@@ -53,11 +59,15 @@ public final class TextIndex {
             let q = base.distance(to: hit.assumingMemoryBound(to: UInt8.self))
             var end = q
             if end > p && base[end - 1] == 0x0D { end -= 1 }
-            st = State(offset: q + 1, line: line + 1, cont: false)
+            st.offset = q + 1
+            st.line = line + 1
+            st.cont = false
             return Row(start: p, end: end, line: line, cont: cont)
         }
         if size - p <= maxRowBytes {
-            st = State(offset: size, line: line + 1, cont: false)
+            st.offset = size
+            st.line = line + 1
+            st.cont = false
             return Row(start: p, end: size, line: line, cont: cont)
         }
         // Forced break: back off so a UTF-8 sequence is never cut in half.
@@ -68,12 +78,24 @@ public final class TextIndex {
             back += 1
         }
         if back == 3 && (base[cut] & 0xC0) == 0x80 { cut = p + maxRowBytes }
-        st = State(offset: cut, line: line, cont: true)
+        st.offset = cut
+        st.cont = true
         return Row(start: p, end: cut, line: line, cont: cont)
     }
 
+    /// Advances past one row, carrying lexer state across it when the language needs that.
+    @inline(__always)
+    private func advance(_ st: inout State) -> Row {
+        let row = Self.nextRow(file.base, file.size, &st)
+        if let language, language.stateful {
+            let bytes = UnsafeBufferPointer(start: file.base + row.start, count: row.end - row.start)
+            Lexer.lex(bytes, language, lineStart: !row.cont, state: &st.lex, emit: nil)
+        }
+        return row
+    }
+
     private func build() {
-        let base = file.base, size = file.size
+        let size = file.size
         var st = State(offset: 0, line: 1, cont: false)
         var n = 0, lastLine = 0
         var pending: [State] = []
@@ -89,7 +111,7 @@ public final class TextIndex {
         }
         while st.offset < size {
             if n % Self.stride == 0 { pending.append(st) }
-            lastLine = Self.nextRow(base, size, &st).line
+            lastLine = advance(&st).line
             n += 1
             if n % 65536 == 0 {
                 if publish(final: false) { return }
@@ -105,27 +127,39 @@ public final class TextIndex {
         return (rowCount, lineCount, indexed, done)
     }
 
-    public func rows(start: Int, count: Int) -> (rows: [String], lines: [Int]) {
+    /// Rows plus colour spans. Spans are UInt16s: per row a count, then
+    /// (start, length, token) triples in UTF-16 units of that row's string.
+    public func rows(start: Int, count: Int) -> (rows: [String], lines: [Int], spans: [UInt16]) {
         lock.lock()
         let total = rowCount
         guard start >= 0, start < total, count > 0 else {
             lock.unlock()
-            return ([], [])
+            return ([], [], [])
         }
         var st = checkpoints[start / Self.stride]
         lock.unlock()
-        let base = file.base, size = file.size
-        for _ in 0..<(start % Self.stride) { _ = Self.nextRow(base, size, &st) }
+        for _ in 0..<(start % Self.stride) { _ = advance(&st) }
         let n = min(count, total - start)
-        var out: [String] = [], lines: [Int] = []
+        var out: [String] = [], lines: [Int] = [], spans: [UInt16] = []
         out.reserveCapacity(n)
         lines.reserveCapacity(n)
         for _ in 0..<n {
-            let r = Self.nextRow(base, size, &st)
-            out.append(Self.decode(base + r.start, r.end - r.start))
+            var lex = st.lex
+            let r = advance(&st)
+            let text = Self.decode(file.base + r.start, r.end - r.start)
+            out.append(text)
             lines.append(r.cont ? 0 : r.line)
+            guard let language else { continue }
+            let countAt = spans.count
+            spans.append(0)
+            let units = Array(text.utf16)
+            Lexer.lex(units, language, lineStart: !r.cont, state: &lex) { at, length, tok in
+                guard length > 0, at + length <= units.count else { return }
+                spans.append(contentsOf: [UInt16(at), UInt16(length), tok.rawValue])
+                spans[countAt] += 1
+            }
         }
-        return (out, lines)
+        return (out, lines, spans)
     }
 
     /// Finds the row containing a byte offset, waiting for the indexer if needed.

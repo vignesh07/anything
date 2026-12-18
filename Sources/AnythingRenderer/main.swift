@@ -60,11 +60,11 @@ final class Session: NSObject, RendererXPC {
         reply(s.rows, s.lines, Int64(s.indexed), s.done)
     }
 
-    func textRows(_ doc: Int, start: Int, count: Int, reply: @escaping ([String], [Int]) -> Void) {
-        guard let d = self.doc(doc) else { return reply([], []) }
+    func textRows(_ doc: Int, start: Int, count: Int, reply: @escaping ([String], [Int], Data) -> Void) {
+        guard let d = self.doc(doc) else { return reply([], [], Data()) }
         work.async {
             let r = d.text.rows(start: start, count: min(count, 50_000))
-            reply(r.rows, r.lines)
+            reply(r.rows, r.lines, r.spans.withUnsafeBufferPointer { Data(buffer: $0) })
         }
     }
 

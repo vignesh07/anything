@@ -13,11 +13,16 @@ public final class Document {
     private let lock = NSLock()
     private var textIndex: TextIndex?
     private var findGeneration = 0
+    private let name: String
+    /// Above this, languages whose colours depend on earlier rows are shown plain,
+    /// because carrying lexer state would slow indexing.
+    static let statefulHighlightLimit = 128 << 20
 
     /// Takes ownership of `fd`.
     public init(fd: Int32, name: String) throws {
         let file = try MappedFile(fd: fd)
         self.file = file
+        self.name = name
         var (kind, typeName) = Sniffer.sniff(file, name: name)
         var info = DocInfo(size: Int64(file.size), kind: kind, typeName: typeName)
 
@@ -73,7 +78,9 @@ public final class Document {
         lock.lock()
         defer { lock.unlock() }
         if let textIndex { return textIndex }
-        let t = TextIndex(file: file)
+        var language = info.kind == "text" ? Languages.named(name) : nil
+        if let l = language, l.stateful, file.size > Self.statefulHighlightLimit { language = nil }
+        let t = TextIndex(file: file, language: language)
         textIndex = t
         return t
     }
