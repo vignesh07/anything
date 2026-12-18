@@ -146,6 +146,17 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTo
     // Test support
     var testContent: NSView? { content }
 
+    private func dump() {
+        var lines = ["file: \(url.lastPathComponent)", "type: \(window?.subtitle ?? "")",
+                     "view: \(content.map { String(describing: type(of: $0)) } ?? "none")",
+                     "status: \(statusLabel.stringValue)", "badge: \(shield.title)"]
+        if let rich = content as? MarkdownContentView { lines.append("text: " + rich.testString.prefix(600).replacingOccurrences(of: "\n", with: " ⏎ ")) }
+        if let json = content as? JSONContentView { lines.append("rows: \(json.testRowCount)") }
+        if let media = content as? MediaContentView { lines.append("media: \(media.testState)") }
+        let out = FileManager.default.temporaryDirectory.appendingPathComponent("dump-\(url.lastPathComponent).txt")
+        try? lines.joined(separator: "\n").write(to: out, atomically: true, encoding: .utf8)
+    }
+
     @objc func renderOnce() {
         webAllowedOnce = true
         show(.preview)
@@ -190,6 +201,11 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTo
                 self.window?.subtitle = "\(info.typeName) — \(byteString(info.size))"
                 self.modeControl.setEnabled(self.hasPreview, forSegment: Mode.preview.rawValue)
                 self.show(self.hasPreview ? .preview : info.kind == "text" ? .text : .hex)
+                // `-Dump 1` writes what the window ends up showing to the app's own temporary
+                // folder, so a file opened the normal way can be checked without a screen.
+                if UserDefaults.standard.volatileDomain(forName: UserDefaults.argumentDomain)["Dump"] != nil {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 2.5) { [weak self] in self?.dump() }
+                }
                 // `-Find <text>` on the command line opens straight to the first match.
                 if let query = UserDefaults.standard.volatileDomain(forName: UserDefaults.argumentDomain)["Find"] as? String {
                     self.search.searchField.stringValue = query
