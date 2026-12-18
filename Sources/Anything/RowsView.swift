@@ -32,6 +32,8 @@ class RowsView: NSView {
         scroller.target = self
         scroller.action = #selector(scrollerMoved)
         addSubview(scroller)
+        // Views stopped clipping by default in macOS 14; partial rows must not spill out.
+        if #available(macOS 14, *) { clipsToBounds = true }
         updateMetrics()
     }
 
