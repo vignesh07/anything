@@ -33,8 +33,15 @@ func makeScrollView(document: NSView) -> NSScrollView {
 /// Shows pixels decoded by the renderer. Starts with a screen-sized decode so
 /// even huge images appear at once, then asks for more detail as you zoom in.
 final class ImageContentView: NSView {
-    private let doc: Int
-    private let pixels: CGSize
+    /// Zero while the photo is being shown from a picture already in hand and its file has not
+    /// been opened yet. Stepping through photos shows each from memory and opens only the one
+    /// the user stops on.
+    private var doc: Int
+    private var pixels: CGSize
+    /// Counts the photos this view has shown, so that an answer about an earlier one is not used for this one.
+    private var turn = 0
+    /// Called when something is wanted that only the opened document can give.
+    var onNeedDocument: (() -> Void)?
     private let status: (String) -> Void
     private let canvas = NSView()
     private let scroll: NSScrollView
@@ -46,8 +53,8 @@ final class ImageContentView: NSView {
     /// The photo as its folder listed it, and the photos likely to be stepped to next, nearest
     /// first. With these the picture comes from the thumbnail renderers, which may already hold
     /// it: the one showing appears at once, and those beside it are made before they are asked for.
-    private let photo: ThumbnailLoader.File?
-    private let neighbours: [ThumbnailLoader.File]
+    private var photo: ThumbnailLoader.File?
+    private var neighbours: [ThumbnailLoader.File]
     /// Called with -1 or 1 to show the photo before or after this one.
     var onStep: ((Int) -> Void)?
     /// The longest edge of the loader's picture on show, and the size it was asked for at.
@@ -59,7 +66,7 @@ final class ImageContentView: NSView {
 
     /// The panel of facts about the picture, shown or not by a preference that every photo follows.
     private let facts = PhotoInfoView()
-    private let fileBytes: Int64
+    private var fileBytes: Int64
     static var showsInfo: Bool {
         get { UserDefaults.standard.bool(forKey: "ShowPhotoInfo") }
         set { UserDefaults.standard.set(newValue, forKey: "ShowPhotoInfo") }
@@ -90,14 +97,69 @@ final class ImageContentView: NSView {
     private var factsAsked = false
     private func loadFacts() {
         guard !factsAsked else { return }
+        // The facts are in the file, which has to be opened for them.
+        guard doc != 0 else { onNeedDocument?(); return }
         factsAsked = true
-        let width = Int(pixels.width), height = Int(pixels.height), bytes = fileBytes
+        let width = Int(pixels.width), height = Int(pixels.height), bytes = fileBytes, asked = turn
         Renderer.shared.proxy.photoInfo(doc) { [weak self] data in
             let info = data.flatMap { try? JSONDecoder().decode(PhotoInfo.self, from: $0) } ?? PhotoInfo()
             let rows = PhotoFacts.rows(info, width: width, height: height, bytes: bytes)
-            DispatchQueue.main.async { self?.facts.rows = rows }
+            DispatchQueue.main.async {
+                guard let self, self.turn == asked else { return }
+                self.facts.pending = false
+                self.facts.rows = rows
+            }
         }
     }
+
+    func isShowing(_ file: ThumbnailLoader.File) -> Bool { photo == file }
+
+    /// Turns to another photo at once, from the picture of it already in hand. Its file is not
+    /// opened: `attach` gives this view the document when the controller has opened it.
+    func turn(to file: ThumbnailLoader.File, neighbours around: [ThumbnailLoader.File], width: Int, height: Int, bytes: Int64) {
+        turn += 1
+        doc = 0
+        photo = file
+        neighbours = around
+        fileBytes = bytes
+        pixels = CGSize(width: max(1, width), height: max(1, height))
+        loaded = 0
+        requested = 0
+        shownEdge = 0
+        askedTier = 0
+        loaderLate = false
+        lateCheck?.cancel()
+        fitted = false
+        factsAsked = false
+        facts.pending = true
+        facts.rows = []
+        testShown = nil
+        testFirstAt = nil
+        testSharpAt = nil
+        canvas.frame = NSRect(origin: .zero, size: pixels)
+        needsLayout = true
+        // Laid out now, which puts the picture up now: the old photo is replaced within this turn of the run loop.
+        layoutSubtreeIfNeeded()
+    }
+
+    /// The photo's file has been opened. What only the document can give is asked for now.
+    func attach(doc id: Int, width: Int, height: Int, bytes: Int64) {
+        doc = id
+        fileBytes = bytes
+        let stated = CGSize(width: max(1, width), height: max(1, height))
+        if stated != pixels {
+            // The picture in hand was a preview that did not know the photo's real size.
+            pixels = stated
+            canvas.frame = NSRect(origin: .zero, size: pixels)
+            fitted = false
+            askedTier = 0
+            needsLayout = true
+        }
+        if !facts.isHidden { loadFacts() }
+        viewChanged()
+    }
+
+    var testHasDocument: Bool { doc != 0 }
 
     func setInfoShown(_ shown: Bool) {
         facts.isHidden = !shown
@@ -237,10 +299,12 @@ final class ImageContentView: NSView {
         if loaderServes, needed <= max(tier, shownEdge) { return }
         // Overshoot so a small further zoom does not trigger another decode.
         let target = min(cap, max(needed * 3 / 2, 512))
+        guard doc != 0 else { onNeedDocument?(); return }
         requested = target
+        let asked = turn
         Renderer.shared.proxy.image(doc, maxPixel: target) { [weak self] data, w, h, bytesPerRow in
             DispatchQueue.main.async {
-                guard let self, let data, let image = makeImage(data, w, h, bytesPerRow) else { return }
+                guard let self, self.turn == asked, let data, let image = makeImage(data, w, h, bytesPerRow) else { return }
                 guard max(w, h) >= max(self.loaded, self.shownEdge) else { return }
                 self.loaded = max(w, h)
                 self.canvas.layer?.contentsGravity = .resize

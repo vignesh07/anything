@@ -393,6 +393,8 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTo
 
     private func load() {
         Trace.mark("load")
+        pendingOpen?.cancel()
+        pendingOpen = nil
         generation += 1
         let gen = generation
         docID = 0
@@ -636,7 +638,9 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTo
         self.window?.subtitle = "\(info.typeName) — \(byteString(info.size))\(inside)"
         self.useModes(folder: false)
         self.modeControl.setEnabled(self.hasPreview, forSegment: Mode.preview.rawValue)
-        self.show(self.hasPreview ? .preview : info.kind == "text" ? .text : .hex)
+        let wanted = modeWhenOpened
+        modeWhenOpened = nil
+        self.show(wanted ?? (self.hasPreview ? .preview : info.kind == "text" ? .text : .hex))
         self.scheduleDump()
         // `-Find <text>` on the command line opens straight to the first match.
         if let query = UserDefaults.standard.volatileDomain(forName: UserDefaults.argumentDomain)["Find"] as? String {
@@ -767,10 +771,10 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTo
         testStepBegan = CACurrentMediaTime()
         place.model.selectedNames = [name]
         place.model.revealsSelection = true
-        go(to: Location(url: place.model.url.appendingPathComponent(name)), recording: false)
+        go(to: Location(url: place.model.url.appendingPathComponent(name)), recording: false, entry: next)
     }
 
-    func go(to target: Location, recording: Bool = true) {
+    func go(to target: Location, recording: Bool = true, entry known: Int? = nil) {
         guard target != location else { return }
         if isStart {
             // Nothing was open, so there is nothing to go back to, and the list of recent places
@@ -795,8 +799,69 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTo
         search.searchField.stringValue = ""
         sidebar?.reveal(target.url)
         updateNavigation()
+        if !showFromMemory(entry: known) { load() }
+    }
+
+    /// The opening of a photo that is on screen from memory, put off until the user stops on it.
+    private var pendingOpen: DispatchWorkItem?
+    /// The view asked for while the file was not open yet.
+    private var modeWhenOpened: Mode?
+
+    /// Shows a photo from the picture the thumbnail renderers have already made of it, without
+    /// waiting for its file to be opened. Stepping to a photo, or opening one from the grid, then
+    /// takes as long as putting a picture on a layer. The file is opened a moment later if the
+    /// user stays: at once when the photo was chosen, after a pause when it was stepped to, so
+    /// that a key held down opens nothing on the way.
+    private func showFromMemory(entry known: Int?) -> Bool {
+        guard location.members.isEmpty, let model = folderModel, model.isLoaded,
+              model.url.standardizedFileURL.path == url.deletingLastPathComponent().standardizedFileURL.path else { return false }
+        let name = url.lastPathComponent
+        guard let index = known.flatMap({ $0 < model.entries.count && model.entries[$0].name == name ? $0 : nil })
+                ?? model.entries.firstIndex(where: { $0.name == name }) else { return false }
+        let entry = model.entries[index]
+        guard entry.isPhoto, !entry.isFolder, !entry.isCloudOnly else { return false }
+        let file = ThumbnailLoader.File(folder: model.url, entry: entry)
+        guard let picture = ThumbnailLoader.shared.held(file), picture.width > 0, picture.height > 0 else { return false }
+        generation += 1
+        photoIndex = index
+        let around = photosAround(index, in: model)
+        let stepping: Bool
+        if let view = content as? ImageContentView {
+            stepping = true
+            view.turn(to: file, neighbours: around, width: picture.width, height: picture.height, bytes: entry.size)
+        } else {
+            stepping = false
+            let view = ImageContentView(doc: 0, width: picture.width, height: picture.height, bytes: entry.size, photo: file, neighbours: around, status: statusSink())
+            install(view)
+        }
+        if let view = content as? ImageContentView {
+            view.onStep = { [weak self] direction in self?.stepPhoto(direction) }
+            view.onNeedDocument = { [weak self] in self?.openNow() }
+        }
+        window?.subtitle = byteString(entry.size)
+        useModes(folder: false)
+        modeControl.selectedSegment = Mode.preview.rawValue
+        for segment in 0..<modeControl.segmentCount { modeControl.setEnabled(true, forSegment: segment) }
+        showTier(web: false)
+        pendingOpen?.cancel()
+        let open = DispatchWorkItem { [weak self] in
+            self?.pendingOpen = nil
+            self?.load()
+        }
+        pendingOpen = open
+        DispatchQueue.main.asyncAfter(deadline: .now() + (stepping ? 0.12 : 0), execute: open)
+        return true
+    }
+
+    /// Opens the file of a photo shown from memory without waiting for the pause.
+    private func openNow() {
+        guard let open = pendingOpen else { return }
+        open.cancel()
+        pendingOpen = nil
         load()
     }
+
+    var testOpenPending: Bool { pendingOpen != nil }
 
     private func updateNavigation() {
         navControl.setEnabled(!backStack.isEmpty, forSegment: 0)
@@ -913,6 +978,11 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTo
     }
 
     private func show(_ newMode: Mode) {
+        // A photo shown from memory has no document yet: it is opened now, and this view shown when it is.
+        if docID == 0, pendingOpen != nil {
+            modeWhenOpened = newMode
+            return openNow()
+        }
         guard let info, docID != 0 else { return }
         mode = newMode
         modeControl.selectedSegment = newMode.rawValue
@@ -938,6 +1008,12 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTo
             install(WebContentView(doc: docID, fileSize: info.size, svg: info.preview == "svg", status: status))
         case (.preview, "image"):
             let place = photoPlace()
+            // Already on screen from memory: the view is given its document and stays as it is.
+            if let shown = content as? ImageContentView, let place,
+               shown.isShowing(.init(folder: place.model.url, entry: place.model.entries[place.index])) {
+                shown.attach(doc: docID, width: info.pixelWidth ?? 1, height: info.pixelHeight ?? 1, bytes: info.size)
+                break
+            }
             let view = ImageContentView(doc: docID, width: info.pixelWidth ?? 1, height: info.pixelHeight ?? 1, bytes: info.size,
                                         photo: place.map { .init(folder: $0.model.url, entry: $0.model.entries[$0.index]) },
                                         neighbours: place.map { photosAround($0.index, in: $0.model) } ?? [], status: status)

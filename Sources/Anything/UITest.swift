@@ -490,12 +490,14 @@ enum UITest {
                     let chosen = main { grid.testNames[30_003] }
                     _ = wait(seconds: 30) { loader.testInFlight == 0 && grid.testTile(chosen) == "image" }
                     func showing() -> ImageContentView? { main { perfDoc.window?.layoutIfNeeded(); return perfDoc.testContent as? ImageContentView } }
-                    /// Waits for the viewer of another photo than `last`, and for it to have been laid out.
+                    /// Waits for the viewer to be showing another photo than the one named, laid out. One view shows them all.
+                    var lastShown = ""
                     func nextViewer(after last: ImageContentView?) -> ImageContentView? {
                         var found: ImageContentView?
                         let deadline = Date().addingTimeInterval(10)
                         while found == nil, Date() < deadline {
-                            if let now = showing(), now !== last { found = now } else { usleep(500) }
+                            let name = main { perfDoc.url.lastPathComponent }
+                            if let now = showing(), name != lastShown || last == nil { found = now; lastShown = name } else { usleep(300) }
                         }
                         return found
                     }
@@ -505,7 +507,7 @@ enum UITest {
                     if let first = nextViewer(after: nil) {
                         _ = wait(seconds: 20) { first.testSharpAt != nil }
                         let shown = main { (first.testFirstAt.map { $0 - opening }, first.testSharpAt.map { $0 - opening }, first.testShown?.edge ?? 0) }
-                        print("PERF  open a photo from the grid (window 1400 x 1000): the grid's thumbnail is up \(ms(shown.0)) after Return, the picture at \(shown.2) px \(ms(shown.1)) after")
+                        print("PERF  open a photo from the grid (window 1400 x 1000): the grid's thumbnail is up \(String(format: "%.1f ms", (shown.0 ?? -1) * 1000)) after Return, the picture at \(shown.2) px \(ms(shown.1)) after")
                         // One step at a time, as when looking at each photo: the next is ready before it is asked for.
                         var waits: [Double] = [], frames: [Double] = [], firstFrameSharp = 0
                         var current = first
@@ -537,7 +539,8 @@ enum UITest {
                         }
                         let took = Date().timeIntervalSince(began)
                         _ = wait(seconds: 20) { loader.testInFlight == 0 }
-                        print("PERF  step with the key held down: \(steps) photos in \(String(format: "%.2f s", took)), \(String(format: "%.0f", Double(steps) / took)) a second; "
+                        let opened = main { perfDoc.testOpenPending ? "none was opened on the way" : "the last one has been opened" }
+                        print("PERF  step with the key held down, as fast as each photo can be put up: \(steps) photos in \(String(format: "%.2f s", took)), \(String(format: "%.0f", Double(steps) / took)) a second (\(opened)); "
                             + "\(sharpAtOnce) were sharp in their first frame, the rest showed their thumbnail first. "
                             + "Afterwards the app's footprint is \(byteString(footprint())) and \(main { loader.testLargeHeld }) window-size pictures are kept")
                         main { perfDoc.goBack(nil) }
@@ -1685,6 +1688,7 @@ enum UITest {
             if let grid = content(stepDoc, PhotoGridView.self), wait({ grid.testNames.count == 120 }) {
                 main { stepDoc.window?.layoutIfNeeded() }
                 _ = wait(seconds: 20) { (0..<12).allSatisfy { grid.testTile(shot($0)) == "image" } }
+                func heldNow() -> Int { held() }
                 func held() -> Int {
                     var count = -1
                     let asked = DispatchSemaphore(value: 0)
@@ -1735,6 +1739,31 @@ enum UITest {
                             press(49, zero.view)
                             check("step: space goes on to the next", viewer(shot(1)) != nil)
                         }
+                    }
+                    // A step shows the photo from memory at once, and opens its file only if the user stays on it.
+                    if let one = viewer(shot(1)) {
+                        _ = wait { loader.testInFlight == 0 && one.view.testHasDocument }
+                        let before = heldNow()
+                        let state = main { () -> (name: String, same: Bool, shown: Bool, opened: Bool, pending: Bool) in
+                            one.view.keyDown(with: NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: 0, context: nil,
+                                                                    characters: "", charactersIgnoringModifiers: "", isARepeat: false, keyCode: 124)!)
+                            // Still inside the key press: nothing has been waited for.
+                            let now = stepDoc.testContent as? ImageContentView
+                            return (stepDoc.url.lastPathComponent, now === one.view, now?.testShown?.sharp == true, now?.testHasDocument ?? true, stepDoc.testOpenPending)
+                        }
+                        check("memory: by the time the key press returns the next photo is up, sharp, in the same view",
+                              state.name == shot(2) && state.same && state.shown, "\(state)")
+                        check("memory: and its file has not been opened, only set to be", !state.opened && state.pending && heldNow() == before, "\(state)")
+                        check("memory: staying on it opens the file, into the view that is already showing it",
+                              wait { one.view.testHasDocument && !stepDoc.testOpenPending && stepDoc.testContent === one.view })
+                        // Asking for something only the file can give does not wait for the pause.
+                        main { one.view.keyDown(with: NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: 0, context: nil,
+                                                                        characters: "", charactersIgnoringModifiers: "", isARepeat: false, keyCode: 123)!) }
+                        main { stepDoc.showHex(nil) }
+                        check("memory: asking for the bytes of a photo just stepped to opens it and shows them",
+                              wait { stepDoc.url.lastPathComponent == shot(1) && stepDoc.testContent is HexRowsView }, "view=\(main { stepDoc.testContent.map { String(describing: type(of: $0)) } ?? "none" })")
+                        main { stepDoc.showPreview(nil) }
+                        check("memory: and back to the picture", content(stepDoc, ImageContentView.self) != nil)
                     }
                     // A file kept in the cloud is passed over, and never handed to a renderer.
                     _ = wait { loader.testInFlight == 0 }

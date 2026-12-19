@@ -99,6 +99,8 @@ enum PhotoFacts {
 final class PhotoInfoView: NSView {
     static let width: CGFloat = 248
     var rows: [PhotoFacts.Row] = [] { didSet { needsDisplay = true } }
+    /// True until the facts have been read: nothing is claimed about a photo not yet opened.
+    var pending = true { didSet { needsDisplay = true } }
 
     override var isFlipped: Bool { true }
 
@@ -120,6 +122,7 @@ final class PhotoInfoView: NSView {
         let value: [NSAttributedString.Key: Any] = [.font: NSFont.systemFont(ofSize: 12.5), .foregroundColor: NSColor.labelColor, .paragraphStyle: paragraph]
         let inset: CGFloat = 16, wide = bounds.width - inset * 2
         var y: CGFloat = 16
+        if rows.isEmpty, pending { return }
         if rows.isEmpty {
             ("No information in this picture" as NSString).draw(
                 in: NSRect(x: inset, y: y, width: wide, height: 40),

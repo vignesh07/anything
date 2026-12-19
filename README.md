@@ -24,7 +24,7 @@ the renderer, and the app tells you so and carries on.
 | JSON                                   | Collapsible tree with typed colours; huge arrays load a page at a time |
 | Fonts (TTF, OTF, TTC, WOFF)            | A specimen sheet: name, alphabet, numerals and sample text |
 | Folders                                | A browser: folder tree on the left, the selected file on the right; type to filter; follows changes on disk |
-| Folders of photos                      | A grid of thumbnails, shown automatically (View ▸ Show Photo Folders as a Grid turns that off); Return opens a photo, ← → and Space step through the rest |
+| Folders of photos                      | A grid of thumbnails, shown automatically (View ▸ Show Photo Folders as a Grid turns that off); Return opens a photo, ← → and Space step through the rest; ⌘I shows camera, lens, exposure and place |
 | Camera RAW (CR2, CR3, NEF, ARW, RAF, RW2, ORF, PEF, SRW, DNG) | The camera's own preview at once; the sensor data is developed when the preview is too small for the window |
 | Property lists (binary and XML)        | The same collapsible tree as JSON |
 | ZIP, tar and ZIP containers (jar, apk, epub, ipa…) | Contents listing; double-click any item to open it in place, to any depth, with nothing extracted to disk |
@@ -126,9 +126,9 @@ previews) hard-linked to 50,000 names, in a 1400 × 1000 window:
 | A picture on every tile of the first screen (49 tiles) | 572 ms |
 | One scroll step, pictures in hand | 1.3 ms average, 4.1 ms worst |
 | One scroll step at the smallest tile size (238 pictures on screen) | 2.3 ms average, 5.2 ms worst |
-| Open a photo from the grid | thumbnail up in 45 ms, full-window picture in 120 ms |
-| Step to the next photo, pausing on each | full-window picture 25 ms after the key, in the first frame drawn |
-| Step with the key held down | 35 photos a second, thumbnail first |
+| Open a photo from the grid | thumbnail up in 15 ms, full-window picture in 91 ms |
+| Step to the next photo, pausing on each | full-window picture 1.6 ms after the key (1.9 ms worst of 40), before the key press returns |
+| Step as fast as each photo can be put up | 111 to 254 photos a second across five runs, thumbnail first, no file opened on the way |
 
 | Thumbnails a second at 320 px, through the sandbox | Preview the file carries | Full decode |
 | --- | --- | --- |
@@ -153,7 +153,11 @@ NX1's sensor data; its stored preview is shown instead. The photo figures are
 from synthetic files except where it says real; half the generated HEICs carry
 no preview. iPhone photos normally carry one, which would make filling a screen
 quicker than the 572 ms above, but no real iPhone library was measured. The scroll figures include drawing and the
-flush to the window server but not its compositing. Nothing here has been
+flush to the window server but not its compositing. The stepping figures are to
+the moment the picture is put on its layer, not to the display showing it. A
+photo stepped to is shown from the picture already made of it; its file is
+opened 120 ms later if the user is still on it, or at once if something only the
+file can give is asked for. Nothing here has been
 measured head to head against another photo browser's interface, only against
 the two command-line tools above, so no claim is made about being the fastest
 one. After scrolling all 50,000 photos the app itself holds 310 MB; with its

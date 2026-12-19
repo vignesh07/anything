@@ -204,6 +204,14 @@ final class ThumbnailLoader {
         return nil
     }
 
+    /// The largest picture of a file that is in hand, at whatever size it was made for.
+    func held(_ file: File) -> Thumbnail? {
+        for tier in (Self.tiers + Self.viewerTiers).reversed() where tiersHeld.contains(tier) {
+            if let found = entries[Key(file: file, tier: tier)]?.thumbnail { return found }
+        }
+        return nil
+    }
+
     // MARK: What is wanted
 
     private var wants: [ObjectIdentifier: Wants] = [:]
