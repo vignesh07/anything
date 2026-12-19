@@ -162,6 +162,27 @@ enum SelfTest {
                       && carried?.width == 2000 && carried?.height == 1000,
                   "status \(carried?.status ?? -1)")
 
+            // Camera RAW. Real files are too large, and not ours, to keep in the repository: put some
+            // in the app's temporary folder under raw-samples and each is checked here, sealed in.
+            let rawFolder = tmp.appendingPathComponent("raw-samples")
+            let rawNames = ((try? FileManager.default.contentsOfDirectory(atPath: rawFolder.path)) ?? []).filter { !$0.hasPrefix(".") }.sorted()
+            if rawNames.isEmpty { print("SKIP  raw: no camera files in \(rawFolder.path)") }
+            for name in rawNames {
+                let url = rawFolder.appendingPathComponent(name)
+                let small = thumbnail(url, 320, embeddedOnly: true)
+                let smallEdge = validSurface(small?.surface, maxEdge: 320).map { max($0.width, $0.height) } ?? 0
+                check("raw \(name): the camera's preview is found from the bytes alone",
+                      small?.status == ThumbStatus.embedded.rawValue && smallEdge == 320, "status \(small?.status ?? -1), edge \(smallEdge)")
+                // Larger than any preview a camera stores at this size, so the sensor data is developed
+                // wherever macOS can develop it.
+                let large = thumbnail(url, 8192)
+                let largeEdge = validSurface(large?.surface, maxEdge: 8192).map { max($0.width, $0.height) } ?? 0
+                let stated = max(large?.width ?? 0, large?.height ?? 0)
+                check("raw \(name): shown at full size in the sandbox",
+                      large?.status == ThumbStatus.decoded.rawValue && largeEdge > 600 && (stated == 0 || largeEdge * 100 >= stated * 97),
+                      "status \(large?.status ?? -1), edge \(largeEdge) of \(stated)")
+            }
+
             let fakeURL = tmp.appendingPathComponent("selftest-text.jpg")
             try? Data("This is text, whatever its name says.\n".utf8).write(to: fakeURL)
             check("thumbnail: text named .jpg is not an image",

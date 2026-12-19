@@ -82,14 +82,12 @@ public final class Document {
         } else
 
         if kind == "image" {
-            if let src = CGImageSourceCreateWithData(source, nil), CGImageSourceGetCount(src) > 0,
-               let props = CGImageSourceCopyPropertiesAtIndex(src, 0, nil) as? [CFString: Any],
-               let w = props[kCGImagePropertyPixelWidth] as? Int,
-               let h = props[kCGImagePropertyPixelHeight] as? Int, w > 0, h > 0 {
-                let orientation = props[kCGImagePropertyOrientation] as? Int ?? 1
-                let turned = orientation >= 5 && orientation <= 8
-                info.pixelWidth = turned ? h : w
-                info.pixelHeight = turned ? w : h
+            // A RAW file from a camera macOS cannot develop states no size; its preview has one.
+            if let src = ImageSource.make(source), CGImageSourceGetCount(src) > 0,
+               let size = ImageSource.shownSize(src) {
+                info.pixelWidth = size.width
+                info.pixelHeight = size.height
+                if ImageSource.isRAW(src) { typeName = "Camera RAW image" }
                 let frames = CGImageSourceGetCount(src)
                 if frames > 1 { info.note = "\(frames) frames, showing the first" }
                 imageSource = src
@@ -426,7 +424,7 @@ public final class Document {
               path.hasPrefix("word/media/") || path.hasPrefix("ppt/media/"), !path.contains(".."),
               let item = Zip.items(file).first(where: { $0.name == path }),
               let data = Zip.extract(file, item, limit: 64 << 20),
-              let src = CGImageSourceCreateWithData(data as CFData, nil), CGImageSourceGetCount(src) > 0 else { return nil }
+              let src = ImageSource.make(data as CFData), CGImageSourceGetCount(src) > 0 else { return nil }
         return Raster.image(src, maxPixel: maxPixel)
     }
 

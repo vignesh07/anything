@@ -46,30 +46,41 @@ public enum Thumbnailer {
         // from it; the pool makes sure nothing ImageIO autoreleased is still holding on afterwards.
         return withExtendedLifetime(file) {
             autoreleasepool {
-                guard let source = CGImageSourceCreateWithData(file.cfData, [kCGImageSourceShouldCache: false] as CFDictionary),
+                guard let source = ImageSource.make(file.cfData, options: [kCGImageSourceShouldCache: false]),
                       let type = CGImageSourceGetType(source) as String?, decodes(type) else { return ended(.notAnImage) }
                 // Only the first frame is ever looked at. Counting frames would walk the whole of an
                 // animation or a burst for a number nobody shows.
-                guard let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
-                      let w = properties[kCGImagePropertyPixelWidth] as? Int,
-                      let h = properties[kCGImagePropertyPixelHeight] as? Int,
-                      w > 0, h > 0, w <= 1_000_000, h <= 1_000_000 else { return ended(.failed) }
-                let orientation = properties[kCGImagePropertyOrientation] as? Int ?? 1
-                let turned = orientation >= 5 && orientation <= 8
+                let stated = ImageSource.pixelSize(source)
+                let raw = ImageSource.isRAW(type)
+                // macOS reads the preview out of RAW files from cameras it cannot develop, and for
+                // those it states no size. The preview is still worth showing.
+                guard stated != nil || raw else { return ended(.failed) }
+                let turned = stated.map { $0.orientation >= 5 && $0.orientation <= 8 } ?? false
+                let w = stated?.width ?? 0, h = stated?.height ?? 0
                 let width = turned ? h : w, height = turned ? w : h
-                var options: [CFString: Any] = [
-                    kCGImageSourceThumbnailMaxPixelSize: edge,
-                    kCGImageSourceCreateThumbnailWithTransform: true,
-                    // Both must be said. Left out, ImageIO decodes the whole picture to make the
-                    // preview it did not find, which is the cost this pass exists to avoid.
-                    kCGImageSourceCreateThumbnailFromImageIfAbsent: false,
-                    kCGImageSourceCreateThumbnailFromImageAlways: false,
-                ]
                 if embeddedOnly {
-                    guard let image = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else {
+                    guard let image = ImageSource.carriedPreview(source, edge: edge) else {
                         return ended(.noEmbedded, width, height)
                     }
                     return finish(.embedded, image, edge, width, height)
+                }
+                if raw {
+                    // The camera's own preview is used when it is large enough, so nothing is
+                    // developed, and no memory reserved, in the common case. A camera macOS cannot
+                    // develop, or a sensor too large to, still shows its preview.
+                    let preview = ImageSource.carriedPreview(source, edge: edge)
+                    let fits = stated != nil && w * h <= Raster.maxPixels
+                    if let preview, !fits || ImageSource.covers(preview, edge: edge, fullEdge: max(w, h)) {
+                        return finish(.decoded, preview, edge, width, height)
+                    }
+                    guard fits else { return ended(stated == nil ? .failed : .tooLarge, width, height) }
+                    let cost = w * h * 4
+                    queued(true)
+                    gate.enter(cost)
+                    queued(false)
+                    defer { gate.leave(cost) }
+                    guard let image = ImageSource.developed(source, edge: edge) ?? preview else { return ended(.failed, width, height) }
+                    return finish(.decoded, image, edge, width, height)
                 }
                 guard w * h <= Raster.maxPixels else { return ended(.tooLarge, width, height) }
                 let cost = w * h * 4
@@ -77,10 +88,7 @@ public enum Thumbnailer {
                 gate.enter(cost)
                 queued(false)
                 defer { gate.leave(cost) }
-                options[kCGImageSourceCreateThumbnailFromImageAlways] = true
-                guard let image = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else {
-                    return ended(.failed, width, height)
-                }
+                guard let image = ImageSource.developed(source, edge: edge) else { return ended(.failed, width, height) }
                 return finish(.decoded, image, edge, width, height)
             }
         }

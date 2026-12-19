@@ -31,12 +31,7 @@ enum Raster {
     }
 
     static func image(_ src: CGImageSource, maxPixel: Int) -> Bitmap? {
-        let opts: [CFString: Any] = [
-            kCGImageSourceCreateThumbnailFromImageAlways: true,
-            kCGImageSourceThumbnailMaxPixelSize: max(16, min(maxPixel, 16384)),
-            kCGImageSourceCreateThumbnailWithTransform: true,
-        ]
-        guard let img = CGImageSourceCreateThumbnailAtIndex(src, 0, opts as CFDictionary),
+        guard let img = ImageSource.picture(src, edge: max(16, min(maxPixel, 16384))),
               let ctx = context(img.width, img.height) else { return nil }
         ctx.draw(img, in: CGRect(x: 0, y: 0, width: img.width, height: img.height))
         return bitmap(ctx)

@@ -1353,7 +1353,15 @@ final class ThumbnailTests: XCTestCase {
         let jpeg = try picture("public.jpeg", 2000, 1000)
         // Counted once a decoder has been loaded, so that only what the calls below leave open shows.
         XCTAssertEqual(try make(jpeg, 64).status, .decoded)
-        let before = openDescriptors()
+        // Documents opened by earlier tests may still be indexing in the background and close their
+        // files while this one runs, so the count is taken once it has stopped moving.
+        var before = openDescriptors()
+        for _ in 0..<50 {
+            Thread.sleep(forTimeInterval: 0.1)
+            let now = openDescriptors()
+            if now == before { break }
+            before = now
+        }
         func expect(_ data: Data, _ statuses: [ThumbStatus], _ what: String, embeddedOnly: Bool = false) throws {
             let t = try make(data, 320, embeddedOnly: embeddedOnly)
             XCTAssertTrue(statuses.contains(t.status), "\(what): \(t.status)")
@@ -1414,6 +1422,98 @@ final class ThumbnailTests: XCTestCase {
         XCTAssertEqual(null.status, .notAnImage)
         XCTAssertEqual(Thumbnailer.make(fd: -1, maxPixel: 320, embeddedOnly: false).status, .failed)
         XCTAssertEqual(openDescriptors(), before, "every path closes the descriptor it was given")
+    }
+
+    /// A TIFF header with one directory: the maker's name and, optionally, the two marks of a RAW layout.
+    func tiffHeader(maker: String, reduced: Bool, nested: Bool, little: Bool = true) -> [UInt8] {
+        func u16(_ v: Int) -> [UInt8] { little ? [UInt8(v & 255), UInt8(v >> 8)] : [UInt8(v >> 8), UInt8(v & 255)] }
+        func u32(_ v: Int) -> [UInt8] { little ? u16(v & 0xFFFF) + u16(v >> 16) : u16(v >> 16) + u16(v & 0xFFFF) }
+        var entries: [[UInt8]] = []
+        if reduced { entries.append(u16(0xFE) + u16(4) + u32(1) + u32(1)) }
+        let name = Array(maker.utf8) + [0]
+        let count = entries.count + 1 + (nested ? 1 : 0)
+        let text = 8 + 2 + count * 12 + 4
+        entries.append(u16(0x10F) + u16(2) + u32(name.count) + (name.count <= 4 ? name + [UInt8](repeating: 0, count: 4 - name.count) : u32(text)))
+        if nested { entries.append(u16(0x14A) + u16(4) + u32(1) + u32(text)) }
+        return (little ? [0x49, 0x49] : [0x4D, 0x4D]) + u16(42) + u32(8) + u16(count) + entries.flatMap { $0 } + u32(0) + name
+    }
+
+    func testRAWMakerIsReadFromTheTIFFHeader() {
+        func hint(_ bytes: [UInt8], readable: Bool) -> String? { bytes.withUnsafeBytes { ImageSource.rawHint($0, readable: readable) } }
+        // Files ImageIO cannot read as TIFF at all: the maker is enough.
+        XCTAssertEqual(hint(tiffHeader(maker: "SONY", reduced: false, nested: false), readable: false), "com.sony.arw-raw-image")
+        XCTAssertEqual(hint(tiffHeader(maker: "PENTAX", reduced: false, nested: false), readable: false), "com.pentax.raw-image")
+        XCTAssertEqual(hint(tiffHeader(maker: "RICOH IMAGING COMPANY, LTD.", reduced: false, nested: false), readable: false), "com.pentax.raw-image")
+        XCTAssertEqual(hint(tiffHeader(maker: "SAMSUNG", reduced: false, nested: false, little: false), readable: false), "com.samsung.raw-image")
+        // A Nikon file reads as TIFF, as its thumbnail, so the layout has to say RAW as well.
+        XCTAssertEqual(hint(tiffHeader(maker: "NIKON CORPORATION", reduced: true, nested: true), readable: true), "com.nikon.raw-image")
+        XCTAssertEqual(hint(tiffHeader(maker: "nikon", reduced: true, nested: true, little: false), readable: true), "com.nikon.raw-image")
+        // A camera's real TIFF carries its name too and must stay a TIFF.
+        XCTAssertNil(hint(tiffHeader(maker: "NIKON CORPORATION", reduced: false, nested: false), readable: true))
+        XCTAssertNil(hint(tiffHeader(maker: "NIKON CORPORATION", reduced: true, nested: false), readable: true))
+        XCTAssertNil(hint(tiffHeader(maker: "NIKON CORPORATION", reduced: false, nested: true), readable: true))
+        // Makers whose RAW ImageIO knows from the bytes, or that it does not know at all.
+        XCTAssertNil(hint(tiffHeader(maker: "Canon", reduced: true, nested: true), readable: false))
+        XCTAssertNil(hint(tiffHeader(maker: "Acme", reduced: true, nested: true), readable: false))
+        XCTAssertNil(hint(tiffHeader(maker: "", reduced: true, nested: true), readable: false))
+
+        // Anything short, cut off, or pointing outside itself is not guessed at.
+        let whole = tiffHeader(maker: "NIKON CORPORATION", reduced: true, nested: true)
+        for length in 0..<whole.count { XCTAssertNil(hint(Array(whole.prefix(length)), readable: false), "cut at \(length)") }
+        var far = whole
+        far.replaceSubrange(4..<8, with: [0xFF, 0xFF, 0xFF, 0x7F])
+        XCTAssertNil(hint(far, readable: false), "directory beyond the end")
+        var many = whole
+        many.replaceSubrange(8..<10, with: [0xFF, 0xFF])
+        XCTAssertNil(hint(many, readable: false), "more entries than a header holds")
+        XCTAssertNil(hint(Array("II*".utf8), readable: false))
+        XCTAssertNil(hint([UInt8](repeating: 0x49, count: 64), readable: false))
+    }
+
+    /// A TIFF that names a camera maker is still shown as the TIFF it is.
+    func testATIFFNamingACameraStaysATIFF() throws {
+        let ctx = try XCTUnwrap(CGContext(data: nil, width: 640, height: 400, bitsPerComponent: 8, bytesPerRow: 0,
+                                          space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue))
+        ctx.setFillColor(CGColor(srgbRed: 1, green: 0, blue: 0, alpha: 1))
+        ctx.fill(CGRect(x: 0, y: 0, width: 640, height: 400))
+        let out = NSMutableData()
+        let dest = try XCTUnwrap(CGImageDestinationCreateWithData(out, "public.tiff" as CFString, 1, nil))
+        CGImageDestinationAddImage(dest, try XCTUnwrap(ctx.makeImage()), [
+            kCGImagePropertyTIFFDictionary: [kCGImagePropertyTIFFMake: "NIKON CORPORATION", kCGImagePropertyTIFFModel: "NIKON D3"],
+        ] as CFDictionary)
+        XCTAssertTrue(CGImageDestinationFinalize(dest))
+        let source = try XCTUnwrap(ImageSource.make(out as CFData))
+        XCTAssertEqual(CGImageSourceGetType(source) as String?, "public.tiff")
+        let t = try make(out as Data, 320)
+        XCTAssertEqual(t.status, .decoded)
+        XCTAssertEqual([t.width, t.height], [640, 400])
+        XCTAssertEqual(t.surface.map { [$0.width, $0.height] }, [320, 200])
+    }
+
+    /// Real camera files are tens of megabytes each and not ours to redistribute, so they are not
+    /// in the repository. With ANYTHING_RAW_SAMPLES naming a folder of them, every one is checked.
+    func testRealCameraFiles() throws {
+        guard let path = ProcessInfo.processInfo.environment["ANYTHING_RAW_SAMPLES"] else {
+            throw XCTSkip("set ANYTHING_RAW_SAMPLES to a folder of camera RAW files")
+        }
+        let names = try FileManager.default.contentsOfDirectory(atPath: path).filter { !$0.hasPrefix(".") }.sorted()
+        XCTAssertFalse(names.isEmpty)
+        for name in names {
+            let url = URL(fileURLWithPath: path).appendingPathComponent(name)
+            // No name is given: the bytes alone must be enough, as they are for a thumbnail.
+            let preview = Thumbnailer.make(fd: Darwin.open(url.path, O_RDONLY), maxPixel: 320, embeddedOnly: true)
+            XCTAssertEqual(preview.status, .embedded, name)
+            XCTAssertEqual(preview.surface.map { max($0.width, $0.height) }, 320, "\(name): the stub at the front of the file is not the preview")
+            let sharp = Thumbnailer.make(fd: Darwin.open(url.path, O_RDONLY), maxPixel: 1024, embeddedOnly: false)
+            XCTAssertEqual(sharp.status, .decoded, name)
+            XCTAssertGreaterThan(sharp.surface.map { max($0.width, $0.height) } ?? 0, 600, name)
+            let doc = try Document(file: try MappedFile(fd: Darwin.open(url.path, O_RDONLY)), name: "")
+            XCTAssertEqual(doc.info.kind, "image", name)
+            XCTAssertEqual(doc.info.typeName, "Camera RAW image", name)
+            XCTAssertGreaterThan(max(doc.info.pixelWidth ?? 0, doc.info.pixelHeight ?? 0), 600, name)
+            let shown = try XCTUnwrap(doc.image(maxPixel: 2048), name)
+            XCTAssertGreaterThan(max(shown.width, shown.height), 600, name)
+        }
     }
 
     func testOnlyCameraFormatsAreDecoded() {
