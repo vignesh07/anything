@@ -1146,10 +1146,32 @@ enum UITest {
                 if let back = content(manyDoc, PhotoGridView.self) {
                     main { manyDoc.window?.layoutIfNeeded() }
                     check("grid: Back returns to the grid where it was left", main { back.testTopItem } == 60, "top=\(main { back.testTopItem })")
+                    // Decoding waits for scrolling to stop. Being put back where it was is not scrolling, and neither is keeping its place through a change of tile size.
+                    check("rest: a grid put back where it was left does not wait as if it had been scrolled there", main { back.testDisturbed == 0 && back.testResting },
+                          "waited \(main { back.testDisturbed }) times")
                     check("grid: with the photo that was opened still selected", main { back.testSelectedNames } == [shot(61)])
                     check("grid: and its pictures back on screen without being asked for again",
                           main { (60..<72).allSatisfy { back.testTile(shot($0)) == "image" } } && (60..<72).map { sent(shots120.appendingPathComponent(shot($0))) } == asked,
                           "tiles=\(main { (60..<72).map { back.testTile(shot($0)) } })")
+                    let resized = main { () -> (top: Int, waits: Int) in
+                        back.zoomIn(nil)
+                        defer { back.zoomActual(nil) }
+                        return (back.testTopItem, back.testDisturbed)
+                    }
+                    check("rest: nor does one that keeps its place through a change of tile size", resized.top == 60 && resized.waits == 0 && main { back.testTopItem == 60 && back.testDisturbed == 0 && back.testResting },
+                          "top=\(resized.top) waited \(resized.waits) times")
+                    let wheel = CGEvent(scrollWheelEvent2Source: nil, units: .line, wheelCount: 1, wheel1: -2, wheel2: 0, wheel3: 0).flatMap { NSEvent(cgEvent: $0) }
+                    let wheeled = main { () -> (moved: Bool, waits: Int, resting: Bool) in
+                        guard let wheel else { return (false, 0, true) }
+                        let from = back.top
+                        back.scrollWheel(with: wheel)
+                        return (back.top > from, back.testDisturbed, back.testResting)
+                    }
+                    check("rest: the wheel does make it wait", wheeled.moved && wheeled.waits == 1 && !wheeled.resting, "moved=\(wheeled.moved) waited \(wheeled.waits) times")
+                    press(116, back)
+                    check("rest: and so does a key that scrolls", main { back.testDisturbed == 2 && !back.testResting }, "waited \(main { back.testDisturbed }) times")
+                    check("rest: once still it stops waiting", wait { back.testResting })
+                    main { back.testScroll(toItem: 60) }
                     main { manyDoc.testChooseMode(0) }
                     if let list = content(manyDoc, FolderContentView.self) {
                         check("grid to list: the list starts at the item the grid was showing", wait { list.testTopRow == 60 }, "top=\(main { list.testTopRow })")

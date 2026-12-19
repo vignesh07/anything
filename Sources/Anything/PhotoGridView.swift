@@ -350,6 +350,7 @@ final class PhotoGridView: RowsView, NSMenuItemValidation {
 
     /// The view moved: pictures are decoded only once it has been still for a moment.
     private func disturb() {
+        testDisturbed += 1
         resting = false
         rest?.cancel()
         let work = DispatchWorkItem { [weak self] in
@@ -368,7 +369,9 @@ final class PhotoGridView: RowsView, NSMenuItemValidation {
         if top != lastTop {
             forward = top > lastTop
             lastTop = top
-            disturb()
+            // Only the user's scrolling is waited out. A position put back, or kept through a
+            // change of tile size, is where the view means to stay.
+            if isUserScroll { disturb() }
         }
         syncTiles(recheck: false)
         ask()
@@ -589,11 +592,12 @@ final class PhotoGridView: RowsView, NSMenuItemValidation {
     }
 
     private func reveal(item: Int) {
+        // An arrow key held down runs through rows as a scroll does.
         let row = Double(item / columns)
         if row < top {
-            scroll(toTop: row)
+            userScroll(toTop: row)
         } else if row + 1 > top + fits {
-            scroll(toTop: row + 1 - fits)
+            userScroll(toTop: row + 1 - fits)
         }
     }
 
@@ -713,8 +717,12 @@ final class PhotoGridView: RowsView, NSMenuItemValidation {
     var testLayerCount: Int { shown.count }
     var testShowsEmptyMessage: Bool { empty != nil }
 
-    func testScroll(toItem item: Int) { scroll(toTop: Double(item / columns)) }
-    func testScroll(toRow row: Double) { scroll(toTop: row) }
+    /// Scrolls as the wheel does.
+    func testScroll(toItem item: Int) { userScroll(toTop: Double(item / columns)) }
+    func testScroll(toRow row: Double) { userScroll(toTop: row) }
+    /// How many times the view has started waiting for scrolling to stop, and whether it is waiting now.
+    private(set) var testDisturbed = 0
+    var testResting: Bool { resting }
     var testRows: Int { rowCount }
 
     /// Seconds from when the grid was made, or last marked, until pictures were on screen: the

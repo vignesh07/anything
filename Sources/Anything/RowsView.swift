@@ -67,6 +67,16 @@ class RowsView: NSView {
     /// How far one notch of a mouse wheel moves. A row is right for text and too far for tall rows.
     var wheelStep: CGFloat { rowHeight }
 
+    /// True inside `didScroll` when the scroll is the user's own, by wheel, scroller or key, and
+    /// not a position the view put itself at.
+    private(set) var isUserScroll = false
+
+    func userScroll(toTop newTop: Double, x: CGFloat? = nil) {
+        isUserScroll = true
+        defer { isUserScroll = false }
+        scroll(toTop: newTop, x: x)
+    }
+
     func scroll(toTop newTop: Double, x: CGFloat? = nil) {
         top = min(max(0, newTop), maxTop)
         if let x { xOffset = min(max(0, x), max(0, contentWidth - bounds.width + 48)) }
@@ -113,15 +123,15 @@ class RowsView: NSView {
             dx = dy
             dy = 0
         }
-        scroll(toTop: top - Double(dy / rowHeight), x: xOffset - dx)
+        userScroll(toTop: top - Double(dy / rowHeight), x: xOffset - dx)
     }
 
     @objc private func scrollerMoved() {
         let page = Double(visibleRows - 1)
         switch scroller.hitPart {
-        case .knob, .knobSlot: scroll(toTop: scroller.doubleValue * maxTop)
-        case .decrementPage: scroll(toTop: top - page)
-        case .incrementPage: scroll(toTop: top + page)
+        case .knob, .knobSlot: userScroll(toTop: scroller.doubleValue * maxTop)
+        case .decrementPage: userScroll(toTop: top - page)
+        case .incrementPage: userScroll(toTop: top + page)
         default: break
         }
     }
@@ -130,15 +140,15 @@ class RowsView: NSView {
         let page = Double(visibleRows - 1)
         let command = event.modifierFlags.contains(.command)
         switch event.keyCode {
-        case 125: scroll(toTop: command ? maxTop : top + 1)
-        case 126: scroll(toTop: command ? 0 : top - 1)
-        case 123: scroll(toTop: top, x: xOffset - charWidth * 8)
-        case 124: scroll(toTop: top, x: xOffset + charWidth * 8)
-        case 121: scroll(toTop: top + page)
-        case 116: scroll(toTop: top - page)
-        case 115: scroll(toTop: 0)
-        case 119: scroll(toTop: maxTop)
-        case 49: scroll(toTop: event.modifierFlags.contains(.shift) ? top - page : top + page)
+        case 125: userScroll(toTop: command ? maxTop : top + 1)
+        case 126: userScroll(toTop: command ? 0 : top - 1)
+        case 123: userScroll(toTop: top, x: xOffset - charWidth * 8)
+        case 124: userScroll(toTop: top, x: xOffset + charWidth * 8)
+        case 121: userScroll(toTop: top + page)
+        case 116: userScroll(toTop: top - page)
+        case 115: userScroll(toTop: 0)
+        case 119: userScroll(toTop: maxTop)
+        case 49: userScroll(toTop: event.modifierFlags.contains(.shift) ? top - page : top + page)
         default: super.keyDown(with: event)
         }
     }
