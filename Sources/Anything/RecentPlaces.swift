@@ -120,6 +120,15 @@ enum RecentPlaces {
     /// once: with nil for a place that is gone, whose bookmark is then dropped, and with nil
     /// after `patience` for one that has not answered, such as a file server that stopped
     /// responding. Access that arrives after that is given straight back.
+    /// Whether the disk a path was on is attached. Other disks are mounted under /Volumes by name;
+    /// anything else is on the disk the system runs from.
+    static func diskAttached(_ path: String) -> Bool {
+        let parts = path.split(separator: "/", omittingEmptySubsequences: true)
+        guard parts.count >= 2, parts[0] == "Volumes" else { return true }
+        var st = stat()
+        return stat("/Volumes/" + parts[1], &st) == 0
+    }
+
     static func resolve(_ place: Place, patience: TimeInterval = 5, reply: @escaping (ScopedAccess?) -> Void) {
         // Let go of once used, so that nothing the caller gave is kept until the patience runs out.
         var waiting: ((ScopedAccess?) -> Void)? = reply
@@ -142,9 +151,12 @@ enum RecentPlaces {
             // Asking whether it is still there reads no contents, and downloads nothing from the cloud.
             if let found = access, stat(found.url.path, &st) != 0 { access = nil }
             let outdated = stale
+            // A place on a disk that is not plugged in is not gone, only out of reach: it is kept
+            // for when the disk comes back, and forgotten only if its disk is here without it.
+            let reachable = access != nil || diskAttached(place.path)
             DispatchQueue.main.async {
                 guard let access else {
-                    forget(place.path)
+                    if reachable { forget(place.path) }
                     return answer(nil)
                 }
                 // A bookmark follows its file when it is moved or renamed, and one the system calls

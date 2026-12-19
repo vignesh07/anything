@@ -812,6 +812,16 @@ enum UITest {
             }
             main { RecentPlaces.clear() }
             let scopesBefore = ScopedAccess.live
+            // A place on a disk that is not attached is out of reach, not gone; one whose disk is here without it is gone.
+            let unpluggedPlace = RecentPlaces.Place(path: "/Volumes/No Such Disk \(getpid())/Photos", isFolder: true, bookmark: Data([1, 2, 3]))
+            let deletedPlace = RecentPlaces.Place(path: tmp.appendingPathComponent("ui-never-was").path, isFolder: true, bookmark: Data([1, 2, 3]))
+            main { RecentPlaces.all = [unpluggedPlace, deletedPlace] }
+            check("recent: disks are told apart from the system's own",
+                  !RecentPlaces.diskAttached(unpluggedPlace.path) && RecentPlaces.diskAttached(deletedPlace.path) && RecentPlaces.diskAttached("/Volumes") && RecentPlaces.diskAttached("/"))
+            check("recent: a place on a disk that is not attached cannot be returned to, and is kept for when the disk is", resolved(unpluggedPlace) == nil && places() == ["Photos", "ui-never-was"],
+                  "places=\(places())")
+            check("recent: a place that is gone from a disk that is here is forgotten", resolved(deletedPlace) == nil && places() == ["Photos"], "places=\(places())")
+            main { RecentPlaces.clear() }
             let placeDir = tmp.appendingPathComponent("ui-place"), photoDir = tmp.appendingPathComponent("ui-place-photos")
             for dir in [placeDir, photoDir] {
                 try? FileManager.default.removeItem(at: dir)
