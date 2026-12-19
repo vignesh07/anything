@@ -106,7 +106,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
     func applicationSupportsSecureRestorableState(_ app: NSApplication) -> Bool { false }
 
     /// Files open as tabs of the frontmost document window unless the user prefers separate windows.
-    private var opensInTabs: Bool { UserDefaults.standard.object(forKey: "OpenInTabs") as? Bool ?? true }
+    var opensInTabs: Bool { UserDefaults.standard.object(forKey: "OpenInTabs") as? Bool ?? true }
 
     @objc func toggleOpenInTabs(_ sender: Any?) { UserDefaults.standard.set(!opensInTabs, forKey: "OpenInTabs") }
 

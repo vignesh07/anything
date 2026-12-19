@@ -1922,6 +1922,10 @@ enum UITest {
                     check("commands: with files selected they are about those", main { nookDoc.testRevealed.map(\.lastPathComponent) == ["second.txt", "shown.txt"] }
                           && main { clipboard.string(forType: .string)?.split(separator: "\n").map { String($0.split(separator: "/").last ?? "") } == ["second.txt", "shown.txt"] },
                           "revealed=\(main { nookDoc.testRevealed.map(\.lastPathComponent) }) copied=\(main { clipboard.string(forType: .string) ?? "nothing" })")
+                    check("commands: a right-click offers them, with opening apart from this window",
+                          main { list.testMenuTitles } == ["Open", main { app?.opensInTabs == false } ? "Open in New Window" : "Open in New Tab", "", "Reveal in Finder", "Copy Path"],
+                          "\(main { list.testMenuTitles })")
+                    check("commands: a file can be dragged out as itself", main { list.testDragged(row: 0)?.lastPathComponent } == "second.txt")
                     main { nookDoc.navigate(to: nook.appendingPathComponent("shown.txt")) }
                     if content(nookDoc, TextRowsView.self) != nil {
                         main { nookDoc.copyPath(nil) }

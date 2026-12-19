@@ -341,6 +341,21 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTo
 
     var testQuick: QuickOpenPanel? { quick }
 
+    /// The menu a right-click on a file gives, in the list and in the grid alike.
+    static func fileMenu(open: Selector, openApart: Selector, target: AnyObject) -> NSMenu {
+        let menu = NSMenu()
+        menu.autoenablesItems = true
+        let first = menu.addItem(withTitle: "Open", action: open, keyEquivalent: "")
+        first.target = target
+        let apart = menu.addItem(withTitle: (NSApp.delegate as? AppDelegate)?.opensInTabs == false ? "Open in New Window" : "Open in New Tab", action: openApart, keyEquivalent: "")
+        apart.target = target
+        menu.addItem(.separator())
+        // These two find the window's controller by themselves, which knows what is selected.
+        menu.addItem(withTitle: "Reveal in Finder", action: #selector(revealInFinder(_:)), keyEquivalent: "")
+        menu.addItem(withTitle: "Copy Path", action: #selector(copyPath(_:)), keyEquivalent: "")
+        return menu
+    }
+
     @objc func revealInFinder(_ sender: Any?) {
         let urls = subjects
         if !urls.isEmpty { testRevealed = urls; if !UITest.running { NSWorkspace.shared.activateFileViewerSelecting(urls) } }

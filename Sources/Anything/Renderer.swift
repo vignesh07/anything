@@ -527,6 +527,8 @@ class DropView: NSView {
 
     /// The files and folders a drag carries. Only their names are read here.
     private func items(_ sender: NSDraggingInfo) -> [URL] {
+        // A drag that began in this app is on its way out of it: dropped back here it does nothing.
+        if sender.draggingSource != nil { return [] }
         let options: [NSPasteboard.ReadingOptionKey: Any] = [.urlReadingFileURLsOnly: true]
         return sender.draggingPasteboard.readObjects(forClasses: [NSURL.self], options: options) as? [URL] ?? []
     }

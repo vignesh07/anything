@@ -3,7 +3,7 @@ import AppKit
 /// A folder's contents as a list. Only names, sizes and dates are read, by the app itself;
 /// no file is opened until you double-click it, and then it goes to the renderer
 /// like any other. The entries belong to a `FolderModel`, which outlives this view.
-final class FolderContentView: NSView, NSTableViewDataSource, NSTableViewDelegate {
+final class FolderContentView: NSView, NSTableViewDataSource, NSTableViewDelegate, NSMenuDelegate {
     private let model: FolderModel
     /// Set when this listing is part of a browser: opening an item shows it in the same window.
     var onOpen: ((URL) -> Void)?
@@ -47,6 +47,11 @@ final class FolderContentView: NSView, NSTableViewDataSource, NSTableViewDelegat
         table.allowsMultipleSelection = true
         table.target = self
         table.doubleAction = #selector(openSelected)
+        // Files can be dragged out to another app, as copies of what they are.
+        table.setDraggingSourceOperationMask(.copy, forLocal: false)
+        let menu = DocumentWindowController.fileMenu(open: #selector(openSelected), openApart: #selector(openApart), target: self)
+        menu.delegate = self
+        table.menu = menu
         scroll.documentView = table
         scroll.hasVerticalScroller = true
         scroll.autohidesScrollers = true
@@ -149,6 +154,22 @@ final class FolderContentView: NSView, NSTableViewDataSource, NSTableViewDelegat
         }
     }
 
+    func tableView(_ tableView: NSTableView, pasteboardWriterForRow row: Int) -> NSPasteboardWriting? {
+        row < entries.count ? model.url.appendingPathComponent(entries[row].name) as NSURL : nil
+    }
+
+    /// A right-click on a row that is not selected is about that row.
+    func menuNeedsUpdate(_ menu: NSMenu) {
+        let row = table.clickedRow
+        if row >= 0, !table.selectedRowIndexes.contains(row) { table.selectRowIndexes([row], byExtendingSelection: false) }
+    }
+
+    /// Each in a tab or window of its own, leaving this folder where it is.
+    @objc private func openApart() {
+        let urls = chosen.prefix(20).map { model.url.appendingPathComponent($0) }
+        if !urls.isEmpty { (NSApp.delegate as? AppDelegate)?.open(Array(urls)) }
+    }
+
     @objc private func openSelected() {
         let rows = table.clickedRow >= 0 && !table.selectedRowIndexes.contains(table.clickedRow)
             ? IndexSet(integer: table.clickedRow) : table.selectedRowIndexes
@@ -212,6 +233,8 @@ final class FolderContentView: NSView, NSTableViewDataSource, NSTableViewDelegat
     }
 
     // Test support
+    var testMenuTitles: [String] { table.menu?.items.map(\.title) ?? [] }
+    func testDragged(row: Int) -> URL? { tableView(table, pasteboardWriterForRow: row) as? URL }
     var testNames: [String] { entries.map(\.name) }
     var testSortHeading: String { table.sortDescriptors.first.map { "\($0.key ?? "") \($0.ascending ? "up" : "down")" } ?? "none" }
     /// What a click on a column heading does.

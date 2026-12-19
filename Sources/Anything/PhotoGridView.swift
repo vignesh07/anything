@@ -14,7 +14,7 @@ private final class TileHost: NSView {
 /// the descriptor to a thumbnail renderer; what comes back is a surface of pixels, which is put on
 /// a layer as it is. Files kept in the cloud are never opened this way. Only the rows on screen
 /// exist, so a folder of fifty thousand photos scrolls like one of fifty.
-final class PhotoGridView: RowsView, NSMenuItemValidation {
+final class PhotoGridView: RowsView, NSMenuItemValidation, NSDraggingSource {
     /// The widths a tile can have, in points; zooming steps through them.
     static let sizes: [CGFloat] = [64, 96, 128, 160, 208, 256, 384, 512]
     private static let defaultSize: CGFloat = 160
@@ -597,13 +597,71 @@ final class PhotoGridView: RowsView, NSMenuItemValidation {
         } else if flags.contains(.command) {
             if selected.contains(i) { selected.remove(i) } else { selected.insert(i) }
             anchor = i
-        } else {
+        } else if !selected.contains(i) {
             selected = IndexSet(integer: i)
             anchor = i
+        } else {
+            // Pressed on one of several selected: they may be about to be dragged out together.
+            // If the mouse comes up where it went down, it was a click after all.
+            pressedSelected = i
         }
         head = i
+        pressed = convert(event.locationInWindow, from: nil)
         selectionChanged()
     }
+
+    private var pressed: NSPoint?
+    private var pressedSelected: Int?
+
+    override func mouseUp(with event: NSEvent) {
+        if let i = pressedSelected {
+            selected = IndexSet(integer: i)
+            anchor = i
+            selectionChanged()
+        }
+        pressed = nil
+        pressedSelected = nil
+    }
+
+    /// Dragging selected tiles hands their files to whatever they are dropped on, as copies.
+    override func mouseDragged(with event: NSEvent) {
+        guard let from = pressed, !selected.isEmpty else { return }
+        let at = convert(event.locationInWindow, from: nil)
+        guard abs(at.x - from.x) + abs(at.y - from.y) > 5 else { return }
+        pressed = nil
+        pressedSelected = nil
+        let icon = NSWorkspace.shared.icon(for: .image)
+        let items = selected.filter { $0 < entries.count }.prefix(200).enumerated().map { offset, index -> NSDraggingItem in
+            let item = NSDraggingItem(pasteboardWriter: model.url.appendingPathComponent(entries[index].name) as NSURL)
+            let shift = CGFloat(min(offset, 4)) * 4
+            item.setDraggingFrame(NSRect(x: at.x - 24 + shift, y: at.y - 24 + shift, width: 48, height: 48), contents: icon)
+            return item
+        }
+        if !items.isEmpty { beginDraggingSession(with: items, event: event, source: self) }
+    }
+
+    func draggingSession(_ session: NSDraggingSession, sourceOperationMaskFor context: NSDraggingContext) -> NSDragOperation { .copy }
+
+    override func menu(for event: NSEvent) -> NSMenu? {
+        guard let i = index(at: convert(event.locationInWindow, from: nil)) else { return nil }
+        // A right-click on a tile that is not selected is about that tile.
+        if !selected.contains(i) {
+            selected = IndexSet(integer: i)
+            anchor = i
+            head = i
+            selectionChanged()
+        }
+        return DocumentWindowController.fileMenu(open: #selector(openFromMenu), openApart: #selector(openApart), target: self)
+    }
+
+    @objc private func openFromMenu() { openSelected() }
+
+    @objc private func openApart() {
+        let urls = chosen.prefix(20).map { model.url.appendingPathComponent($0) }
+        if !urls.isEmpty { (NSApp.delegate as? AppDelegate)?.open(Array(urls)) }
+    }
+
+    var testMenuTitles: [String] { DocumentWindowController.fileMenu(open: #selector(openFromMenu), openApart: #selector(openApart), target: self).items.map(\.title) }
 
     private func reveal(item: Int) {
         // An arrow key held down runs through rows as a scroll does.
