@@ -68,9 +68,10 @@ final class FolderModel {
             return
         }
         scanning = true
-        let url = url, known = isLoaded ? all : nil, knownTotal = total
+        let url = url, known = isLoaded ? all : nil, knownTotal = total, cloud = Self.testCloudOnly
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            let found = DirectoryScanner.scan(url)
+            var found = DirectoryScanner.scan(url)
+            if !cloud.isEmpty { found.entries = found.entries.map { cloud.contains($0.name) ? $0.markedCloudOnly() : $0 } }
             let folders = found.entries.firstIndex { !$0.isFolder } ?? found.entries.count
             // Most re-reads find what is already shown: a hidden file was written, or the folder
             // was only being checked on the way back to it. Those must not disturb the views.
@@ -148,4 +149,6 @@ final class FolderModel {
     /// Reads that have finished, and how many of them changed the listing.
     private(set) var testScans = 0
     private(set) var testChanges = 0
+    /// Names every read reports as kept in the cloud, since a test cannot put a file there.
+    static var testCloudOnly: Set<String> = []
 }

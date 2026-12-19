@@ -174,6 +174,39 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTo
             : "This file is parsed in a separate process with no network or disk access. Click to verify."
     }
 
+    /// The control in the middle of the toolbar switches between the views of a file, or between
+    /// the two ways of showing a folder.
+    private func useModes(folder: Bool) {
+        let labels = folder ? ["List", "Grid"] : ["Preview", "Text", "Hex"]
+        guard modeLabels != labels else { return }
+        modeControl.segmentCount = labels.count
+        for (i, label) in labels.enumerated() {
+            modeControl.setLabel(label, forSegment: i)
+            modeControl.setWidth(72, forSegment: i)
+            modeControl.setEnabled(folder, forSegment: i)
+        }
+        modeControl.selectedSegment = -1
+        modeControl.sizeToFit()
+    }
+
+    private var modeLabels: [String] { (0..<modeControl.segmentCount).map { modeControl.label(forSegment: $0) ?? "" } }
+
+    /// A message is on screen, which has only the one view.
+    private func disableModes() {
+        useModes(folder: false)
+        modeControl.selectedSegment = -1
+        for i in 0..<3 { modeControl.setEnabled(false, forSegment: i) }
+    }
+
+    /// What a view reports goes to the status bar, with a standing note about the file after it.
+    private func statusSink(note: String? = nil) -> (String) -> Void {
+        { [weak self] text in
+            self?.statusLabel.stringValue = note.map { "\(text)  ·  \($0)" } ?? text
+            // Placeholder states end with an ellipsis; anything else means content is on screen.
+            if let self, self.firstContent == nil, !text.isEmpty, !text.hasSuffix("…") { self.firstContent = Self.processAge() }
+        }
+    }
+
     private func askToRender() {
         let once = NSButton(title: "Render Once", target: self, action: #selector(renderOnce))
         // Deliberately no default key: a stray Return must never grant consent.
@@ -197,6 +230,15 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTo
     var testKeptCount: Int { kept.count }
     var testFolderModel: FolderModel? { folderModel }
     var testSearchText: String { search.searchField.stringValue }
+    var testStatus: String { statusLabel.stringValue }
+    var testModeLabels: [String] { modeLabels }
+    var testSelectedMode: Int { modeControl.selectedSegment }
+
+    /// Clicks a segment of the mode control.
+    func testChooseMode(_ segment: Int) {
+        modeControl.selectedSegment = segment
+        modeChanged()
+    }
 
     /// Puts text in the search field and reports it as typing does.
     func testType(_ text: String) {
@@ -228,6 +270,26 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTo
         if let rich = content as? MarkdownContentView { lines.append("text: " + rich.testString.prefix(600).replacingOccurrences(of: "\n", with: " ⏎ ")) }
         if let json = content as? JSONContentView { lines.append("rows: \(json.testRowCount)") }
         if let media = content as? MediaContentView { lines.append("media: \(media.testState)") }
+        if let list = content as? FolderContentView { lines.append("rows: \(list.testNames.count)") }
+        if let grid = content as? PhotoGridView {
+            lines.append("grid: \(grid.testSummary)")
+            // A picture as well: whether a grid looks right cannot be read from a line of text.
+            if let root = window?.contentView, let picture = root.bitmapImageRepForCachingDisplay(in: root.bounds) {
+                root.cacheDisplay(in: root.bounds, to: picture)
+                if let context = NSGraphicsContext(bitmapImageRep: picture) {
+                    NSGraphicsContext.saveGraphicsState()
+                    NSGraphicsContext.current = context
+                    // Thumbnails are layers, which a picture taken off screen leaves out; the grid draws them in.
+                    let origin = grid.convert(NSPoint(x: 0, y: grid.bounds.maxY), to: root)
+                    context.cgContext.translateBy(x: origin.x, y: origin.y)
+                    context.cgContext.clip(to: CGRect(origin: .zero, size: grid.bounds.size))
+                    grid.testDrawTiles()
+                    NSGraphicsContext.restoreGraphicsState()
+                }
+                let file = FileManager.default.temporaryDirectory.appendingPathComponent("dump-\(url.lastPathComponent).png")
+                try? picture.representation(using: .png, properties: [:])?.write(to: file)
+            }
+        }
         let out = FileManager.default.temporaryDirectory.appendingPathComponent("dump-\(url.lastPathComponent).txt")
         try? lines.joined(separator: "\n").write(to: out, atomically: true, encoding: .utf8)
     }
@@ -308,15 +370,26 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTo
     /// The folder most recently listed in this window. It outlives its view while a file from
     /// that folder is on screen, so going back shows the listing at once, as it was left.
     private var folderModel: FolderModel?
+    /// How the user asked to see a folder, by path. It lasts as long as the window; a folder
+    /// nobody has chosen for is shown the way its contents suggest.
+    private var folderChoice: [String: FolderMode] = [:]
+
+    private var showsFolder: Bool { content is FolderContentView || content is PhotoGridView }
+    private var folderMode: FolderMode? { content is PhotoGridView ? .grid : content is FolderContentView ? .list : nil }
 
     private func showFolder() {
-        // A folder is listed by the app; nothing in it is opened until asked for.
+        // A folder is listed by the app. As a list, nothing in it is opened until asked for. As a
+        // grid, the photos on screen are opened and handed to the thumbnail renderers, which are
+        // processes apart from the ones holding open files; a file kept in the cloud is never
+        // opened unasked either way.
         // The first folder opened becomes the root of a browser: tree on the left, selection on the right.
         if sidebar == nil { attachSidebar(root: url) }
         window?.subtitle = "Folder"
         showTier(web: false)
+        // Until the folder has been read there is nothing to switch between. The control keeps
+        // its shape meanwhile, so that going from folder to folder does not make it jump.
         modeControl.selectedSegment = -1
-        for i in 0..<3 { modeControl.setEnabled(false, forSegment: i) }
+        for i in 0..<modeControl.segmentCount { modeControl.setEnabled(false, forSegment: i) }
         let model: FolderModel
         // Compared as paths: the same folder reached by Up carries a trailing slash, and by Back none.
         let returning = folderModel?.url.path == url.path
@@ -342,10 +415,42 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTo
                 // Anything typed while a slow folder was being read applies to it now.
                 model.filter(self.search.searchField.stringValue)
             }
-            let listing = FolderContentView(model: model) { [weak self] in self?.statusLabel.stringValue = $0 }
-            listing.onOpen = { [weak self] target in self?.navigate(to: target) }
-            self.install(listing)
+            self.list(model, as: self.folderChoice[model.url.path] ?? model.suggestedMode)
+            self.scheduleDump()
         }
+    }
+
+    /// Puts the folder on screen as a list or as a grid. Either view shows the same model.
+    private func list(_ model: FolderModel, as mode: FolderMode) {
+        useModes(folder: true)
+        modeControl.selectedSegment = mode == .grid ? 1 : 0
+        let open: (URL) -> Void = { [weak self] target in self?.navigate(to: target) }
+        switch mode {
+        case .list:
+            let listing = FolderContentView(model: model, status: statusSink())
+            listing.onOpen = open
+            install(listing)
+            shield.toolTip = "A folder is listed by the app itself. Nothing in it is opened until you open it, and then in a separate process with no network or disk access. Click to verify."
+        case .grid:
+            let grid = PhotoGridView(model: model, status: statusSink())
+            grid.onOpen = open
+            install(grid)
+            shield.toolTip = "Thumbnails are made in separate processes with no network or disk access, apart from the ones that hold the files you open. Click to verify."
+        }
+    }
+
+    /// Switches the folder on screen between list and grid, and remembers that for this folder.
+    private func choose(_ mode: FolderMode) {
+        guard showsFolder, let model = folderModel, mode != folderMode else { return }
+        folderChoice[model.url.path] = mode
+        list(model, as: mode)
+    }
+
+    /// The preference for photo folders changed: a folder on screen that nobody chose a view
+    /// for follows it at once.
+    func folderPreferenceChanged() {
+        guard showsFolder, let model = folderModel, folderChoice[model.url.path] == nil, model.suggestedMode != folderMode else { return }
+        list(model, as: model.suggestedMode)
     }
 
     private func showCloudPrompt(bytes: Int64) {
@@ -357,7 +462,7 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTo
                             buttons: [button]))
         window?.subtitle = "Not downloaded"
         statusLabel.stringValue = ""
-        for i in 0..<3 { modeControl.setEnabled(false, forSegment: i) }
+        disableModes()
     }
 
     /// Steps down through archive members to the item this window shows. `depth` is how many
@@ -395,18 +500,22 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTo
         self.info = info
         let inside = location.members.isEmpty ? "" : "  ·  inside \(url.lastPathComponent)"
         self.window?.subtitle = "\(info.typeName) — \(byteString(info.size))\(inside)"
+        self.useModes(folder: false)
         self.modeControl.setEnabled(self.hasPreview, forSegment: Mode.preview.rawValue)
         self.show(self.hasPreview ? .preview : info.kind == "text" ? .text : .hex)
-        // `-Dump 1` writes what the window ends up showing to the app's own temporary
-        // folder, so a file opened the normal way can be checked without a screen.
-        if UserDefaults.standard.volatileDomain(forName: UserDefaults.argumentDomain)["Dump"] != nil {
-            DispatchQueue.main.asyncAfter(deadline: .now() + 2.5) { [weak self] in self?.dump() }
-        }
+        self.scheduleDump()
         // `-Find <text>` on the command line opens straight to the first match.
         if let query = UserDefaults.standard.volatileDomain(forName: UserDefaults.argumentDomain)["Find"] as? String {
             self.search.searchField.stringValue = query
             self.findNext(nil)
         }
+    }
+
+    /// `-Dump 1` writes what the window ends up showing to the app's own temporary folder, so a
+    /// file or folder opened the normal way can be checked without a screen.
+    private func scheduleDump() {
+        guard UserDefaults.standard.volatileDomain(forName: UserDefaults.argumentDomain)["Dump"] != nil else { return }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2.5) { [weak self] in self?.dump() }
     }
 
     @objc private func approveDownload() {
@@ -530,7 +639,7 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTo
     private func showMessage(_ symbol: String, _ title: String, _ detail: String) {
         install(MessageView(symbol: symbol, title: title, detail: detail))
         statusLabel.stringValue = ""
-        for i in 0..<3 { modeControl.setEnabled(false, forSegment: i) }
+        disableModes()
     }
 
     private func show(_ newMode: Mode) {
@@ -539,12 +648,7 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTo
         modeControl.selectedSegment = newMode.rawValue
         modeControl.setEnabled(true, forSegment: Mode.text.rawValue)
         modeControl.setEnabled(true, forSegment: Mode.hex.rawValue)
-        let note = info.note
-        let status: (String) -> Void = { [weak self] text in
-            self?.statusLabel.stringValue = note.map { "\(text)  ·  \($0)" } ?? text
-            // Placeholder states end with an ellipsis; anything else means content is on screen.
-            if let self, self.firstContent == nil, !text.isEmpty, !text.hasSuffix("…") { self.firstContent = Self.processAge() }
-        }
+        let status = statusSink(note: info.note)
         showTier(web: false)
         if newMode == .preview, needsWebEngine {
             guard WebRendering.current != .never else { return show(.text) }
@@ -612,11 +716,13 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTo
     // MARK: Actions
 
     @objc private func modeChanged() {
+        if showsFolder { return choose(modeControl.selectedSegment == 1 ? .grid : .list) }
         show(Mode(rawValue: modeControl.selectedSegment) ?? .hex)
     }
 
-    @objc func showPreview(_ sender: Any?) { show(.preview) }
-    @objc func showText(_ sender: Any?) { show(.text) }
+    // In a folder the first two views are List and Grid, on the same keys as Preview and Text.
+    @objc func showPreview(_ sender: Any?) { if showsFolder { choose(.list) } else { show(.preview) } }
+    @objc func showText(_ sender: Any?) { if showsFolder { choose(.grid) } else { show(.text) } }
     @objc func showHex(_ sender: Any?) { show(.hex) }
 
     @objc func focusSearch(_ sender: Any?) {
@@ -628,12 +734,15 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTo
 
     /// In a folder, the search field filters the listing as you type.
     func controlTextDidChange(_ notification: Notification) {
-        (content as? FolderContentView)?.filter(search.searchField.stringValue)
+        if showsFolder { folderModel?.filter(search.searchField.stringValue) }
     }
 
     private func find(backwards: Bool) {
         let query = search.searchField.stringValue
-        if let folder = content as? FolderContentView { return folder.filter(query) }
+        if showsFolder {
+            folderModel?.filter(query)
+            return
+        }
         guard !query.isEmpty, info != nil, docID != 0 else { return }
         // Search runs over the file's bytes, so it needs the text or hex view.
         // Search works on bytes; leaving a playing video to do it would be a surprise.
@@ -652,14 +761,16 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTo
             item.title = (sidebarWidth?.constant ?? 0) > 0 ? "Hide Sidebar" : "Show Sidebar"
             return sidebar != nil
         case #selector(showPreview(_:)):
-            item.state = mode == .preview && ready ? .on : .off
-            return ready && hasPreview
+            item.title = showsFolder ? "List" : "Preview"
+            item.state = showsFolder ? (folderMode == .list ? .on : .off) : mode == .preview && ready ? .on : .off
+            return showsFolder || (ready && hasPreview)
         case #selector(showText(_:)):
-            item.state = mode == .text && ready ? .on : .off
-            return ready
+            item.title = showsFolder ? "Grid" : "Text"
+            item.state = showsFolder ? (folderMode == .grid ? .on : .off) : mode == .text && ready ? .on : .off
+            return showsFolder || ready
         case #selector(showHex(_:)):
-            item.state = mode == .hex && ready ? .on : .off
-            return ready
+            item.state = mode == .hex && ready && !showsFolder ? .on : .off
+            return ready && !showsFolder
         default:
             return true
         }

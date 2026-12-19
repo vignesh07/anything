@@ -1,5 +1,8 @@
 import AppKit
 import CoreText
+import ImageIO
+import IOSurface
+import Shared
 import zlib
 
 /// `Anything --uitest` drives the real views with synthesised clicks, drags and
@@ -40,12 +43,72 @@ enum UITest {
         return out
     }
 
+    /// Writes a picture file of one flat colour, so that a thumbnail can be told from every other
+    /// by a single pixel. Encoding is the app's to do; decoding never is.
+    static func makePhoto(_ url: URL, type: String = "public.jpeg", width: Int = 1600, height: Int = 1200,
+                          bgr: [UInt8], thumbnail: Bool = false, orientation: Int? = nil) -> Bool {
+        guard let ctx = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
+                                  space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue),
+              let dest = CGImageDestinationCreateWithURL(url as CFURL, type as CFString, 1, nil) else { return false }
+        ctx.setFillColor(CGColor(srgbRed: CGFloat(bgr[2]) / 255, green: CGFloat(bgr[1]) / 255, blue: CGFloat(bgr[0]) / 255, alpha: 1))
+        ctx.fill(CGRect(x: 0, y: 0, width: width, height: height))
+        var properties: [CFString: Any] = [kCGImageDestinationEmbedThumbnail: thumbnail]
+        if let orientation { properties[kCGImagePropertyOrientation] = orientation }
+        guard let image = ctx.makeImage() else { return false }
+        CGImageDestinationAddImage(dest, image, properties as CFDictionary)
+        return CGImageDestinationFinalize(dest)
+    }
+
+    /// Writes a 12-megapixel picture with the detail of a photograph: slow waves of colour under
+    /// fine noise, so that it costs a decoder what a real one does.
+    static func makeScene(_ url: URL, type: String, seed: UInt64, thumbnail: Bool) -> Bool {
+        let w = 4032, h = 3024
+        guard let ctx = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4,
+                                  space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue),
+              let base = ctx.data, let dest = CGImageDestinationCreateWithURL(url as CFURL, type as CFString, 1, nil) else { return false }
+        let p = base.assumingMemoryBound(to: UInt8.self)
+        var s = seed &* 0x9E37_79B9_7F4A_7C15 | 1
+        let fx = Double(seed % 7 + 2), fy = Double(seed % 5 + 3)
+        let across = (0..<w).map { cos(Double($0) / Double(w) * fx) }
+        for y in 0..<h {
+            let vy = sin(Double(y) / Double(h) * fy)
+            for x in 0..<w {
+                s ^= s << 13
+                s ^= s >> 7
+                s ^= s << 17
+                let n = Int(s & 15) - 8, vx = across[x], o = (y * w + x) * 4
+                p[o] = UInt8(max(0, min(255, Int(128 + 100 * vx) + n)))
+                p[o + 1] = UInt8(max(0, min(255, Int(128 + 100 * vy) + n)))
+                p[o + 2] = UInt8(max(0, min(255, Int(128 + 60 * vx * vy) + Int(seed * 29 % 60) + n)))
+                p[o + 3] = 255
+            }
+        }
+        guard let image = ctx.makeImage() else { return false }
+        CGImageDestinationAddImage(dest, image, [kCGImageDestinationLossyCompressionQuality: 0.85, kCGImageDestinationEmbedThumbnail: thumbnail] as CFDictionary)
+        return CGImageDestinationFinalize(dest)
+    }
+
+    /// The memory this process is charged with, as Activity Monitor counts it.
+    static func footprint() -> Int64 {
+        var info = task_vm_info_data_t()
+        var count = mach_msg_type_number_t(MemoryLayout<task_vm_info_data_t>.size / MemoryLayout<natural_t>.size)
+        let result = withUnsafeMutablePointer(to: &info) {
+            $0.withMemoryRebound(to: integer_t.self, capacity: Int(count)) { task_info(mach_task_self_, task_flavor_t(TASK_VM_INFO), $0, &count) }
+        }
+        return result == KERN_SUCCESS ? Int64(info.phys_footprint) : -1
+    }
+
     /// While the test runs, closing a window must not quit the app.
     static var running = false
 
     static func run() {
         running = true
         clipboard = NSPasteboard.withUniqueName()
+        // Nobody is looking at these windows, and they may not even be on a screen. Left alone,
+        // macOS would decide the app is idle and slow it and its renderers down part of the way through.
+        let awake = ProcessInfo.processInfo.beginActivity(options: [.userInitiated, .latencyCritical], reason: "Driving the views under test")
+        // Windows here are sized to suit the checks; the size the user left theirs at is put back at the end.
+        let userFrame = UserDefaults.standard.string(forKey: "NSWindow Frame Document")
         Thread.detachNewThread {
             var failures = 0
             func check(_ name: String, _ ok: Bool, _ detail: String = "") {
@@ -230,6 +293,205 @@ enum UITest {
                 check("folder kinds: view loads", false)
             }
             shut(kindsDoc)
+
+            // --- Set up for the photo checks further down, and for their timings, which come first
+            let savedCell = UserDefaults.standard.object(forKey: "GridCellSize")
+            let savedGrid = UserDefaults.standard.object(forKey: "GridForPhotoFolders")
+            UserDefaults.standard.removeObject(forKey: "GridCellSize")
+            UserDefaults.standard.removeObject(forKey: "GridForPhotoFolders")
+            let loader = main { ThumbnailLoader.shared }
+            func press(_ code: UInt16, _ view: NSView, flags: NSEvent.ModifierFlags = []) {
+                main {
+                    view.keyDown(with: NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: flags, timestamp: 0,
+                                                        windowNumber: view.window?.windowNumber ?? 0, context: nil, characters: "",
+                                                        charactersIgnoringModifiers: "", isARepeat: false, keyCode: code)!)
+                }
+            }
+            func click(_ grid: PhotoGridView, _ index: Int, flags: NSEvent.ModifierFlags = [], clicks: Int = 1) {
+                main { grid.mouseDown(with: event(.leftMouseDown, grid, at: grid.testPoint(index: index), clicks: clicks, flags: flags)) }
+            }
+            /// A window the size the checks below assume: four 160-point tiles across beside the sidebar.
+            func size(_ c: DocumentWindowController, _ width: CGFloat = 980, _ height: CGFloat = 720) {
+                main {
+                    c.window?.setContentSize(NSSize(width: width, height: height))
+                    c.window?.layoutIfNeeded()
+                }
+            }
+            /// Blue, green and red of the picture numbered `k`: different for every one.
+            func color(_ k: Int) -> [UInt8] { [UInt8(k * 193 % 256), UInt8(k * 97 % 256), UInt8(k * 53 % 256)] }
+            func near(_ pixel: [UInt8]?, _ k: Int) -> Bool {
+                guard let pixel, pixel.count == 4 else { return false }
+                return zip(pixel, color(k)).allSatisfy { abs(Int($0) - Int($1)) <= 14 }
+            }
+            func tiles(_ grid: PhotoGridView, _ names: [String]) -> [String] { main { names.map(grid.testTile) } }
+            func sent(_ url: URL) -> Int { main { loader.testSent[url.path] ?? 0 } }
+
+            // --- Timings for photos, on request. Before anything else large, so that the thumbnail renderers
+            // have not been started and the memory counted at the end is what browsing photos takes.
+            if CommandLine.arguments.contains("--uitest-perf") {
+                let originals = tmp.appendingPathComponent("ui-perf-photos"), library = tmp.appendingPathComponent("ui-perf-50k")
+                func entries(_ url: URL) -> [String] { ((try? FileManager.default.contentsOfDirectory(atPath: url.path)) ?? []).sorted() }
+                if entries(originals).count != 100 {
+                    try? FileManager.default.removeItem(at: originals)
+                    try? FileManager.default.removeItem(at: library)
+                    try? FileManager.default.createDirectory(at: originals, withIntermediateDirectories: true)
+                    // 60 JPEG and 40 HEIC, half of each carrying a preview. Four at a time: each is 48 MB of pixels while it is made.
+                    let began = Date(), slots = DispatchSemaphore(value: 4), all = DispatchGroup()
+                    for i in 0..<100 {
+                        slots.wait()
+                        DispatchQueue.global().async(group: all) {
+                            let heic = i % 5 >= 3
+                            let name = String(format: "%@-%@-%02d.%@", heic ? "heic" : "jpeg", i % 2 == 0 ? "preview" : "plain", i, heic ? "heic" : "jpg")
+                            _ = makeScene(originals.appendingPathComponent(name), type: heic ? "public.heic" : "public.jpeg", seed: UInt64(i + 1), thumbnail: i % 2 == 0)
+                            slots.signal()
+                        }
+                    }
+                    all.wait()
+                    print(String(format: "PERF  made 100 photos of 12 megapixels in %.0f s", Date().timeIntervalSince(began)))
+                }
+                let sources = entries(originals)
+                if entries(library).count != 50_000 {
+                    try? FileManager.default.removeItem(at: library)
+                    try? FileManager.default.createDirectory(at: library, withIntermediateDirectories: true)
+                    // The same hundred files under 50,000 names: every name is a real photo, and the disk holds them once.
+                    // Taken in a scattered order, so that every screenful is a mix of the four kinds.
+                    for i in 0..<50_000 {
+                        autoreleasepool {
+                            let from = sources[(i * 37) % sources.count]
+                            _ = link(originals.appendingPathComponent(from).path, library.appendingPathComponent(String(format: "IMG_%05d.%@", i, (from as NSString).pathExtension)).path)
+                        }
+                    }
+                }
+                let bytes = sources.reduce(Int64(0)) { $0 + (((try? FileManager.default.attributesOfItem(atPath: originals.appendingPathComponent($1).path))?[.size] as? NSNumber)?.int64Value ?? 0) }
+                print("PERF  photo fixtures: \(sources.count) files, \(byteString(bytes)), linked to \(entries(library).count) names")
+                func ms(_ seconds: Double?) -> String { seconds.map { String(format: "%.0f ms", $0 * 1000) } ?? "never" }
+                let perfDoc = open(library)
+                size(perfDoc, 1400, 1000)
+                if let grid = content(perfDoc, PhotoGridView.self), wait(seconds: 60, { grid.testTimes.sharp != nil }) {
+                    let atFirst = footprint()
+                    let shape = main { "\(grid.testColumns) across at \(Int(grid.testCell)) pt, thumbnails at \(grid.testTier) px" }
+                    print("PERF  photo grid over 50,000 photos (\(shape)), thumbnail renderers not yet started: first picture \(ms(main { grid.testTimes.first })) after the listing, "
+                        + "a picture on every tile \(ms(main { grid.testTimes.filled })), every one sharp \(ms(main { grid.testTimes.sharp }))")
+                    for row in [2000.0, 4000.5, 6000.25] {
+                        main {
+                            grid.testMark()
+                            grid.testScroll(toRow: row)
+                        }
+                        _ = wait(seconds: 60) { grid.testTimes.sharp != nil }
+                        print("PERF  jump to a screen never shown, renderers running: first picture \(ms(main { grid.testTimes.first })), "
+                            + "a picture on every tile \(ms(main { grid.testTimes.filled })), every one sharp \(ms(main { grid.testTimes.sharp }))")
+                    }
+
+                    // One step of a scroll: move, redraw, and hand the frame to the window server.
+                    func steps(_ label: String, _ tops: [Double]) {
+                        var total = 0.0, worst = 0.0
+                        main { loader.testWorstDrain = 0 }
+                        let drawn = main { grid.testDraws }
+                        for top in tops {
+                            main {
+                                let t = CACurrentMediaTime()
+                                grid.testScroll(toRow: top)
+                                // The view draws when the frame is committed, so the flush is where the time goes.
+                                grid.display()
+                                CATransaction.flush()
+                                let took = (CACurrentMediaTime() - t) * 1000
+                                total += took
+                                worst = max(worst, took)
+                            }
+                        }
+                        // A step that was not drawn would be a step not measured.
+                        if main({ grid.testDraws }) - drawn < tops.count { check("perf: every scroll step was drawn (\(label))", false) }
+                        let tilesShown = main { grid.testLayerCount }
+                        print(String(format: "PERF  grid scroll, %@: %.2f ms a step on average, %.2f ms worst, over %d steps (%d pictures on screen at the end; "
+                                         + "worst batch of arrivals between steps %.2f ms); a 120 Hz frame is 8.3 ms",
+                                     label, total / Double(tops.count), worst, tops.count, tilesShown, main { loader.testWorstDrain }))
+                    }
+                    /// Shows rows 0 to `rows` once, so that their pictures are in hand.
+                    func visit(rows: Int, by stride: Int) {
+                        for row in Swift.stride(from: 0, through: rows, by: stride) {
+                            main {
+                                grid.testMark()
+                                grid.testScroll(toRow: Double(row))
+                            }
+                            _ = wait(seconds: 30) { grid.testTimes.filled != nil }
+                        }
+                    }
+                    visit(rows: 44, by: 3)
+                    for warm in 0..<5 {
+                        main {
+                            grid.testScroll(toRow: Double(warm) * 0.1)
+                            grid.display()
+                            CATransaction.flush()
+                        }
+                    }
+                    steps("160 pt tiles, a slow scroll through pictures already in hand", (1...240).map { Double($0) * 0.15 })
+                    steps("160 pt tiles, a new screen of pictures in hand every step", (1...120).map { Double(($0 * 7) % 36) })
+                    steps("160 pt tiles, a fling through photos never shown", (1...120).map { 8000 + Double($0) * 7 })
+                    usleep(500_000)
+                    main { for _ in 0..<3 { grid.zoomOut(nil) } }
+                    visit(rows: 60, by: 7)
+                    steps("64 pt tiles, a slow scroll through pictures already in hand", (1...240).map { Double($0) * 0.2 })
+                    steps("64 pt tiles, a new screen of pictures in hand every step", (1...120).map { Double(($0 * 13) % 40) })
+                    main { grid.zoomActual(nil) }
+
+                    // From one end to the other, stopping a hundred times on the way.
+                    let rows = main { grid.testRows }
+                    for stop in 0...100 {
+                        main { grid.testScroll(toRow: Double(rows) * Double(stop) / 100) }
+                        usleep(150_000)
+                    }
+                    _ = wait(seconds: 20) { loader.testInFlight == 0 }
+                    let held = main { loader.testHeld }
+                    print("PERF  after scrolling 50,000 photos end to end: the app's footprint is \(byteString(footprint())), from \(byteString(atFirst)) with the first screen filled; "
+                        + "\(grouped(held.entries)) thumbnails kept, \(byteString(Int64(held.bytes))) of surfaces, which are counted against the renderers that made them")
+                    // Held still for a moment, so that scripts/footprint.sh can add up every process of the app.
+                    print("PERF  holding for an outside measurement")
+                    sleep(6)
+                    print("PERF  released")
+
+                    // What the renderers can do when asked directly: twelve requests in flight over the three of them.
+                    func rate(_ kind: String, embeddedOnly: Bool, count: Int) -> String {
+                        let files = sources.filter { $0.hasPrefix(kind) }.map { originals.appendingPathComponent($0) }
+                        let slots = DispatchSemaphore(value: 12), all = DispatchGroup(), tally = NSLock()
+                        var good = 0
+                        let began = Date()
+                        for i in 0..<count {
+                            slots.wait()
+                            guard let handle = try? FileHandle(forReadingFrom: files[i % files.count]) else {
+                                slots.signal()
+                                continue
+                            }
+                            all.enter()
+                            DispatchQueue.main.async {
+                                Renderer.shared.thumbnail(worker: i % 3, file: handle, maxPixel: 320, embeddedOnly: embeddedOnly) { status, surface, _, _ in
+                                    let ok = status == (embeddedOnly ? ThumbStatus.embedded : ThumbStatus.decoded).rawValue && validSurface(surface, maxEdge: 320) != nil
+                                    tally.lock()
+                                    if ok { good += 1 }
+                                    tally.unlock()
+                                    slots.signal()
+                                    all.leave()
+                                }
+                            }
+                        }
+                        _ = all.wait(timeout: .now() + 120)
+                        let seconds = Date().timeIntervalSince(began)
+                        return String(format: "%.0f a second (%d of %d good)", Double(count) / seconds, good, count)
+                    }
+                    print("PERF  thumbnails through the sandbox at 320 px, carried previews: JPEG \(rate("jpeg-preview", embeddedOnly: true, count: 4000)), HEIC \(rate("heic-preview", embeddedOnly: true, count: 1500))")
+                    print("PERF  thumbnails through the sandbox at 320 px, full decodes: JPEG \(rate("jpeg", embeddedOnly: false, count: 600)), HEIC \(rate("heic", embeddedOnly: false, count: 160))")
+                } else {
+                    check("perf: the photo grid fills", false)
+                }
+                shut(perfDoc)
+                var best = Double.infinity, found = 0
+                for _ in 0..<5 {
+                    let t = Date()
+                    found = DirectoryScanner.scan(library).photos
+                    best = min(best, Date().timeIntervalSince(t) * 1000)
+                }
+                print(String(format: "PERF  read and sort a folder of %d photos: %.0f ms", found, best))
+
+            }
 
             // --- Timings, on request: `--uitest-perf`
             if CommandLine.arguments.contains("--uitest-perf") {
@@ -599,6 +861,460 @@ enum UITest {
             check("kept: going back to a folder that was deleted shows a message", content(keptDoc, MessageView.self) != nil)
             shut(keptDoc)
 
+            // --- Photos: thumbnails are made by renderers of their own and shown as a grid
+            let photos = tmp.appendingPathComponent("ui-photos")
+            try? FileManager.default.removeItem(at: photos)
+            for sub in ["album", "more"] { try? FileManager.default.createDirectory(at: photos.appendingPathComponent(sub), withIntermediateDirectories: true) }
+            for name in ["notes.txt", "readme.md"] { try? Data("words\n".utf8).write(to: photos.appendingPathComponent(name)) }
+            func photo(_ k: Int) -> String { String(format: "photo %02d.%@", k, k == 3 || (13...15).contains(k) ? "png" : (16...18).contains(k) ? "heic" : "jpg") }
+            var encoded = true
+            for k in 1...20 {
+                let to = photos.appendingPathComponent(photo(k))
+                switch k {
+                // Stored on its side with a note to turn it: upright, it is twice as tall as wide.
+                case 2: encoded = makePhoto(to, width: 2000, height: 1000, bgr: color(k), thumbnail: true, orientation: 6) && encoded
+                // Smaller than any tile.
+                case 3: encoded = makePhoto(to, type: "public.png", width: 12, height: 8, bgr: color(k)) && encoded
+                case 13...15: encoded = makePhoto(to, type: "public.png", width: 800, height: 600, bgr: color(k)) && encoded
+                case 16...18: encoded = makePhoto(to, type: "public.heic", bgr: color(k), thumbnail: true) && encoded
+                default: encoded = makePhoto(to, bgr: color(k), thumbnail: k <= 8) && encoded
+                }
+            }
+            check("grid: fixtures could be encoded", encoded)
+            let everything = ["album", "more", "notes.txt"] + (1...20).map(photo) + ["readme.md"]
+            let gridDoc = open(photos)
+            size(gridDoc)
+            if let grid = content(gridDoc, PhotoGridView.self) {
+                // The grid arrives when the folder has been read; it is laid out now rather than a moment later.
+                main { gridDoc.window?.layoutIfNeeded() }
+                check("grid: a folder that is mostly photos opens as a grid", true)
+                check("grid: the toolbar offers List and Grid, with Grid chosen", main { gridDoc.testModeLabels == ["List", "Grid"] && gridDoc.testSelectedMode == 1 },
+                      "labels=\(main { gridDoc.testModeLabels })")
+                check("grid: shows every entry, folders first", main { grid.testNames } == everything, "names=\(main { grid.testNames })")
+                check("grid: four tiles across", main { grid.testColumns } == 4, "columns=\(main { grid.testColumns })")
+                // Five rows of four are on screen or at its edge: three other entries and seventeen photos.
+                let onScreen = (1...17).map(photo)
+                check("grid: every photo on screen gets its picture, decoded to the size of a tile",
+                      wait(seconds: 30) { onScreen.allSatisfy { grid.testTile($0) == "image" } }, "tiles=\(tiles(grid, onScreen))")
+                check("grid: each picture is on its own tile", main { [1, 4, 9, 12, 14, 17].allSatisfy { near(grid.testPixel(photo($0)), $0) } },
+                      "pixels=\(main { [1, 4, 9, 12, 14, 17].map { grid.testPixel(photo($0)) ?? [] } })")
+                let turned = main { grid.testFrame(photo(2)) }, small = main { grid.testFrame(photo(3)) }, whole = main { grid.testFrame(photo(1)) }
+                check("grid: a photo stored on its side stands upright", turned.map { abs($0.height - 148) < 1 && abs($0.width - 74) < 1 } ?? false, "frame=\(String(describing: turned))")
+                check("grid: a picture keeps its shape inside its tile", whole.map { abs($0.width - 148) < 1 && abs($0.height - 111) < 1 } ?? false, "frame=\(String(describing: whole))")
+                check("grid: a picture smaller than a tile is not blown up", small.map { $0.width == 12 && $0.height == 8 } ?? false, "frame=\(String(describing: small))")
+                // The layers live in a view that is the other way up from the grid; where they land is worked out by the layers, not by the grid.
+                let middles = main { [1, 9].map { k -> CGFloat in
+                    guard let layer = grid.testLayerMiddle(photo(k)) else { return .infinity }
+                    let tile = grid.testPoint(index: k + 2)
+                    return max(abs(layer.x - tile.x), abs(layer.y - tile.y))
+                } }
+                check("grid: each picture's layer sits over its own tile", middles.allSatisfy { $0 <= 1 }, "off by \(middles) points")
+                check("grid: folders and other files are symbols", tiles(grid, ["album", "notes.txt"]) == ["folder", "file"])
+                check("grid: nothing that is not a photo was sent to a renderer", sent(photos.appendingPathComponent("notes.txt")) == 0 && sent(photos.appendingPathComponent("album")) == 0)
+                check("grid: the status bar counts items and photos", wait { gridDoc.testStatus == "24 items  ·  20 photos" }, "status=\(main { gridDoc.testStatus })")
+                check("grid: the threads that open photos may not download from the cloud", main { loader.testRefusesDownloads })
+
+                // Selection: click, shift-click, arrows, command-click, select all, copy.
+                click(grid, 3)
+                check("grid: click selects a tile", main { grid.testSelectedNames } == [photo(1)] && main { gridDoc.testStatus }.hasSuffix("1 selected"),
+                      "selected=\(main { grid.testSelectedNames }) status=\(main { gridDoc.testStatus })")
+                click(grid, 6, flags: .shift)
+                check("grid: shift-click selects through to it", main { grid.testSelectedNames } == (1...4).map(photo))
+                press(124, grid)
+                check("grid: right arrow moves to the next tile", main { grid.testSelectedNames } == [photo(5)])
+                press(125, grid)
+                check("grid: down arrow moves a row", main { grid.testSelectedNames } == [photo(9)])
+                press(123, grid, flags: .shift)
+                check("grid: shift-arrow extends the selection", main { grid.testSelectedNames } == [photo(8), photo(9)])
+                press(126, grid)
+                check("grid: up arrow moves back a row", main { grid.testSelectedNames } == [photo(4)])
+                click(grid, 3, flags: .command)
+                click(grid, 12, flags: .command)
+                check("grid: command-click adds a tile", main { grid.testSelectedNames } == [photo(1), photo(4), photo(10)], "selected=\(main { grid.testSelectedNames })")
+                click(grid, 12, flags: .command)
+                check("grid: and takes one away", main { grid.testSelectedNames } == [photo(1), photo(4)])
+                main { grid.mouseDown(with: event(.leftMouseDown, grid, at: NSPoint(x: 3, y: 40))) }
+                check("grid: a click on nothing selects nothing", main { grid.testSelectedNames.isEmpty })
+                main { grid.selectAll(nil) }
+                check("grid: select all", main { grid.testSelectedNames } == everything && main { gridDoc.testStatus }.hasSuffix("24 selected"))
+                press(125, grid)
+                press(124, grid)
+                check("grid: arrows stop at the last tile", main { grid.testSelectedNames } == ["readme.md"], "selected=\(main { grid.testSelectedNames })")
+                check("grid: and bring it into view", main { grid.testTile("readme.md") != "offscreen" && grid.testTopItem > 0 })
+                main { grid.testScroll(toItem: 0) }
+                click(grid, 3)
+                click(grid, 4, flags: .shift)
+                let names = copied { grid.copy(nil) }
+                let files = main { (clipboard.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL] ?? []).map(\.lastPathComponent) }
+                check("grid: copy puts the names on the clipboard", names == "\(photo(1))\n\(photo(2))", "copied \(names.debugDescription)")
+                check("grid: and the files themselves", files == [photo(1), photo(2)], "files=\(files)")
+
+                // The same folder as a list and back: same names, same selection, and no waiting for pictures.
+                let item = NSMenuItem(title: "Preview", action: #selector(DocumentWindowController.showPreview(_:)), keyEquivalent: "1")
+                check("grid: the View menu offers List in place of Preview", main { gridDoc.validateMenuItem(item) && item.title == "List" && item.state == .off })
+                main { gridDoc.testChooseMode(0) }
+                if let list = content(gridDoc, FolderContentView.self) {
+                    check("grid to list: the same names", main { list.testNames } == everything)
+                    check("grid to list: the selection is kept", main { list.testSelectedNames } == [photo(1), photo(2)], "selected=\(main { list.testSelectedNames })")
+                    check("grid to list: the toolbar and the menu say List", main { gridDoc.testSelectedMode == 0 && gridDoc.validateMenuItem(item) && item.state == .on })
+                    main { list.testSelect([photo(5), "notes.txt"]) }
+                } else {
+                    check("grid to list: the list is shown", false)
+                }
+                var atOnce: [String] = []
+                main {
+                    // Command-2, which is Text for a file, is Grid for a folder.
+                    gridDoc.showText(nil)
+                    gridDoc.window?.layoutIfNeeded()
+                    atOnce = (gridDoc.testContent as? PhotoGridView).map { again in onScreen.map(again.testTile) } ?? []
+                }
+                if let again = content(gridDoc, PhotoGridView.self) {
+                    check("list to grid: a new grid over the same folder", again !== grid && main { again.testNames } == everything)
+                    check("list to grid: the selection made in the list is kept", main { again.testSelectedNames } == ["notes.txt", photo(5)], "selected=\(main { again.testSelectedNames })")
+                    check("list to grid: pictures already made are shown at once, in the same turn", atOnce.count == onScreen.count && atOnce.allSatisfy { $0 == "image" }, "tiles=\(atOnce)")
+
+                    // The search field narrows a grid as it does a list.
+                    main { gridDoc.testType("PHOTO 1") }
+                    check("grid: filtering narrows it, ignoring case", main { again.testNames } == (10...19).map(photo), "names=\(main { again.testNames })")
+                    check("grid: the status bar says how many match", main { gridDoc.testStatus }.hasPrefix("10 of 24 match “PHOTO 1”"), "status=\(main { gridDoc.testStatus })")
+                    main { gridDoc.testType("no such name") }
+                    check("grid: a filter that matches nothing says so", main { again.testShowsEmptyMessage && again.testNames.isEmpty })
+                    main { gridDoc.testType("") }
+                    check("grid: clearing the filter restores it", main { again.testNames == everything && !again.testShowsEmptyMessage })
+
+                    // Zoom steps through tile sizes; the pictures in hand stay up until sharper ones come.
+                    let scale = main { again.window?.backingScaleFactor ?? 2 }
+                    func tier(_ cell: CGFloat) -> Int { ThumbnailLoader.tiers.first { CGFloat($0) >= ((cell - 12) * scale).rounded() } ?? 1024 }
+                    _ = wait { onScreen.prefix(12).allSatisfy { again.testTile($0) == "image" } }
+                    var standing: [String] = []
+                    main {
+                        again.zoomIn(nil)
+                        standing = (1...12).map { again.testTile(photo($0)) }
+                    }
+                    check("zoom: larger tiles, fewer across", main { again.testCell == 208 && again.testColumns == 3 }, "cell=\(main { again.testCell }) columns=\(main { again.testColumns })")
+                    check("zoom: the pictures in hand stay on screen meanwhile", standing.allSatisfy { $0 == "preview" || $0 == "image" }, "tiles=\(standing)")
+                    check("zoom: pictures are made again for the new size", main { again.testTier } == tier(208)
+                          && wait(seconds: 30) { (1...12).allSatisfy { again.testTile(photo($0)) == "image" } }, "tier=\(main { again.testTier }) tiles=\(tiles(again, (1...12).map(photo)))")
+                    main { for _ in 0..<2 { again.zoomOut(nil) } }
+                    check("zoom: smaller tiles, more across", main { again.testCell == 128 && again.testColumns == 5 }, "cell=\(main { again.testCell }) columns=\(main { again.testColumns })")
+                    main { again.zoomActual(nil) }
+                    check("zoom: actual size is the size it started at, and is remembered",
+                          main { again.testCell == 160 && again.testColumns == 4 } && UserDefaults.standard.double(forKey: "GridCellSize") == 160)
+                    main { for _ in 0..<12 { again.zoomOut(nil) } }
+                    check("zoom: stops at the smallest size, which has no room for names", main { again.testCell == 64 && again.testColumns == 11 }, "columns=\(main { again.testColumns })")
+                    main { again.zoomActual(nil) }
+                } else {
+                    check("list to grid: the grid is shown", false)
+                }
+
+                // An empty folder inside: a list unless asked, and a grid with nothing in it says so.
+                main { gridDoc.navigate(to: photos.appendingPathComponent("album")) }
+                if let inside = content(gridDoc, FolderContentView.self), wait({ inside.testModel.url.lastPathComponent == "album" }) {
+                    main { gridDoc.testChooseMode(1) }
+                    check("grid: an empty folder shown as a grid says it is empty", content(gridDoc, PhotoGridView.self).map { empty in main { empty.testShowsEmptyMessage } } ?? false)
+                } else {
+                    check("grid: a folder with no photos in it opens as a list", false)
+                }
+                main { gridDoc.goBack(nil) }
+                check("grid: Back returns to the photos, as the grid that was chosen for them", wait { (gridDoc.testContent as? PhotoGridView)?.testNames == everything })
+            } else {
+                check("grid: a folder that is mostly photos opens as a grid", false, "view=\(main { gridDoc.testContent.map { String(describing: type(of: $0)) } ?? "none" })")
+            }
+
+            // The preference: with it off a photo folder is a list until asked, and the answer lasts for the window.
+            let chooser = main { NSApp.delegate as? AppDelegate }
+            let unchosen = open(photos)
+            check("preference: on, another window opens the photo folder as a grid too", content(unchosen, PhotoGridView.self) != nil)
+            main { chooser?.togglePhotoGrid(nil) }
+            check("preference: turning it off turns a photo folder nobody chose a view for into a list",
+                  content(unchosen, FolderContentView.self) != nil && !main { FolderModel.opensPhotoFoldersAsGrid })
+            check("preference: a folder whose view was chosen keeps it", main { gridDoc.testContent is PhotoGridView })
+            let plainDoc = open(photos)
+            check("preference: off, a photo folder opens as a list", content(plainDoc, FolderContentView.self) != nil)
+            main { plainDoc.testChooseMode(1) }
+            check("preference: off, the grid is one click away", content(plainDoc, PhotoGridView.self) != nil)
+            main { plainDoc.navigate(to: photos.appendingPathComponent("notes.txt")) }
+            check("preference: a file opens from the folder", content(plainDoc, TextRowsView.self) != nil && main { plainDoc.testModeLabels } == ["Preview", "Text", "Hex"])
+            main { plainDoc.goBack(nil) }
+            check("preference: the folder comes back the way it was asked for", content(plainDoc, PhotoGridView.self) != nil && main { plainDoc.testSelectedMode } == 1)
+            main { chooser?.togglePhotoGrid(nil) }
+            check("preference: turning it on turns the unchosen folder back into a grid", content(unchosen, PhotoGridView.self) != nil && main { FolderModel.opensPhotoFoldersAsGrid })
+            shut(unchosen)
+            shut(plainDoc)
+            shut(gridDoc)
+
+            // --- A larger folder: position and selection survive a trip to a photo and to the list
+            let shots120 = tmp.appendingPathComponent("ui-many")
+            try? FileManager.default.removeItem(at: shots120)
+            try? FileManager.default.createDirectory(at: shots120, withIntermediateDirectories: true)
+            for k in 0..<6 { _ = makePhoto(shots120.appendingPathComponent("source \(k).jpg"), width: 640, height: 480, bgr: color(k + 30), thumbnail: true) }
+            func shot(_ i: Int) -> String { String(format: "shot %03d.jpg", i) }
+            for i in 0..<120 { link(shots120.appendingPathComponent("source \(i % 6).jpg").path, shots120.appendingPathComponent(shot(i)).path) }
+            for k in 0..<6 { try? FileManager.default.removeItem(at: shots120.appendingPathComponent("source \(k).jpg")) }
+            let manyDoc = open(shots120)
+            size(manyDoc)
+            if let grid = content(manyDoc, PhotoGridView.self), wait({ grid.testNames.count == 120 }) {
+                main { manyDoc.window?.layoutIfNeeded() }
+                main { grid.testScroll(toItem: 60) }
+                check("grid: scrolls", main { grid.testTopItem } == 60 && wait(seconds: 20) { grid.testTile(shot(61)) == "image" }, "top=\(main { grid.testTopItem })")
+                check("grid: tiles scrolled away give up their layers", main { grid.testLayerCount } <= 20, "layers=\(main { grid.testLayerCount })")
+                click(grid, 61)
+                for _ in 0..<5 { press(125, grid) }
+                check("grid: arrowing past the bottom edge scrolls the selection into view",
+                      main { grid.testSelectedNames == [shot(81)] && grid.testTile(shot(81)) != "offscreen" && grid.testTopItem > 60 }, "top=\(main { grid.testTopItem })")
+                main { grid.testScroll(toItem: 60) }
+                _ = wait(seconds: 20) { (60..<72).allSatisfy { grid.testTile(shot($0)) == "image" } }
+                let asked = (60..<72).map { sent(shots120.appendingPathComponent(shot($0))) }
+                click(grid, 61)
+                press(36, grid)
+                check("grid: Return opens the selected photo in the same window",
+                      content(manyDoc, ImageContentView.self) != nil && main { manyDoc.url.lastPathComponent } == shot(61))
+                main { manyDoc.goBack(nil) }
+                if let back = content(manyDoc, PhotoGridView.self) {
+                    main { manyDoc.window?.layoutIfNeeded() }
+                    check("grid: Back returns to the grid where it was left", main { back.testTopItem } == 60, "top=\(main { back.testTopItem })")
+                    check("grid: with the photo that was opened still selected", main { back.testSelectedNames } == [shot(61)])
+                    check("grid: and its pictures back on screen without being asked for again",
+                          main { (60..<72).allSatisfy { back.testTile(shot($0)) == "image" } } && (60..<72).map { sent(shots120.appendingPathComponent(shot($0))) } == asked,
+                          "tiles=\(main { (60..<72).map { back.testTile(shot($0)) } })")
+                    main { manyDoc.testChooseMode(0) }
+                    if let list = content(manyDoc, FolderContentView.self) {
+                        check("grid to list: the list starts at the item the grid was showing", wait { list.testTopRow == 60 }, "top=\(main { list.testTopRow })")
+                        main { list.testScroll(toRow: 84) }
+                    }
+                    main { manyDoc.testChooseMode(1) }
+                    if let third = content(manyDoc, PhotoGridView.self) {
+                        check("list to grid: the grid starts at the row holding the item the list was showing", wait { third.testTopItem == 84 }, "top=\(main { third.testTopItem })")
+                        click(third, 86, clicks: 2)
+                        check("grid: double-click opens a photo", content(manyDoc, ImageContentView.self) != nil && main { manyDoc.url.lastPathComponent } == shot(86))
+                    } else {
+                        check("list to grid: the grid is shown", false)
+                    }
+                } else {
+                    check("grid: Back returns to the grid", false)
+                }
+            } else {
+                check("grid: the larger folder opens as a grid", false)
+            }
+            shut(manyDoc)
+
+            // --- A hostile folder: bad files fail on their own tiles, and one that kills a renderer is given up on
+            let hostile = tmp.appendingPathComponent("ui-hostile")
+            try? FileManager.default.removeItem(at: hostile)
+            try? FileManager.default.createDirectory(at: hostile, withIntermediateDirectories: true)
+            let good = (1...8).map { "good \($0).jpg" }
+            for k in 1...8 { _ = makePhoto(hostile.appendingPathComponent(good[k - 1]), bgr: color(k + 40), thumbnail: k % 2 == 0) }
+            let whole = (try? Data(contentsOf: hostile.appendingPathComponent("good 1.jpg"))) ?? Data()
+            try? whole.prefix(300).write(to: hostile.appendingPathComponent("truncated.jpg"))
+            func chunk(_ type: String, _ body: [UInt8]) -> [UInt8] {
+                let typed = Array(type.utf8) + body
+                let crc = typed.withUnsafeBufferPointer { UInt32(crc32(0, $0.baseAddress, uInt($0.count))) }
+                func be(_ v: UInt32) -> [UInt8] { [UInt8(v >> 24), UInt8(v >> 16 & 255), UInt8(v >> 8 & 255), UInt8(v & 255)] }
+                return be(UInt32(body.count)) + typed + be(crc)
+            }
+            // A few dozen bytes that claim 3.6 billion pixels.
+            try? Data([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A] + chunk("IHDR", [0, 0, 0xEA, 0x60, 0, 0, 0xEA, 0x60, 8, 2, 0, 0, 0])
+                + chunk("IDAT", [0x78, 0x9C, 0x63, 0x60, 0x00, 0x00, 0x00, 0x04, 0x00, 0x01]) + chunk("IEND", [])).write(to: hostile.appendingPathComponent("huge.png"))
+            try? Data().write(to: hostile.appendingPathComponent("empty.jpg"))
+            try? Data("Words, under a photo's name.\n".utf8).write(to: hostile.appendingPathComponent("text.heic"))
+            try? whole.write(to: hostile.appendingPathComponent("poison.jpg"))
+            let pipe = hostile.appendingPathComponent("pipe.jpg"), zero = hostile.appendingPathComponent("zero.png")
+            check("hostile: fixture has a pipe and a link to a device, named like photos",
+                  mkfifo(pipe.path, 0o600) == 0 && (try? FileManager.default.createSymbolicLink(atPath: zero.path, withDestinationPath: "/dev/zero")) != nil)
+            // What the app will open for a renderer is decided twice: by the listing, and again at the moment of opening.
+            check("hostile: the app opens a real photo for a renderer", ThumbnailLoader.testWouldOpen(hostile.appendingPathComponent("good 1.jpg").path))
+            check("hostile: it will not open a pipe, a device, an empty file or a folder, whatever they are called",
+                  !ThumbnailLoader.testWouldOpen(pipe.path) && !ThumbnailLoader.testWouldOpen(zero.path)
+                      && !ThumbnailLoader.testWouldOpen(hostile.appendingPathComponent("empty.jpg").path) && !ThumbnailLoader.testWouldOpen(hostile.path)
+                      && !ThumbnailLoader.testWouldOpen(hostile.appendingPathComponent("not there.jpg").path))
+            // A text file is open in another window throughout. Nothing that happens to a thumbnail may touch it.
+            let witness = open(file("ui-witness.txt", "still here\n"))
+            let witnessView = content(witness, TextRowsView.self)
+            _ = wait { witness.testDocument != 0 }
+            let witnessDocument = main { witness.testDocument }
+            var documentResets = 0, workerDeaths = 0
+            let watchers = main { [
+                NotificationCenter.default.addObserver(forName: Renderer.didReset, object: nil, queue: nil) { _ in documentResets += 1 },
+                NotificationCenter.default.addObserver(forName: Renderer.thumbnailerDidReset, object: nil, queue: nil) { _ in workerDeaths += 1 },
+            ] }
+            let poison = hostile.appendingPathComponent("poison.jpg")
+            main { loader.testCrashInstead = { $0 == poison.path } }
+            let hostileDoc = open(hostile)
+            size(hostileDoc)
+            if let grid = content(hostileDoc, PhotoGridView.self) {
+                main { hostileDoc.window?.layoutIfNeeded() }
+                let bad = ["truncated.jpg", "huge.png", "empty.jpg", "text.heic", "poison.jpg", "pipe.jpg", "zero.png"]
+                let settled = wait(seconds: 45) {
+                    good.allSatisfy { grid.testTile($0) == "image" } && bad.allSatisfy { ["failed", "file"].contains(grid.testTile($0)) } && loader.testInFlight == 0
+                }
+                check("hostile: nothing hangs; every tile comes to rest", settled, "good=\(tiles(grid, good)) bad=\(tiles(grid, bad)) in flight=\(main { loader.testInFlight })")
+                check("hostile: the good photos beside them all get their pictures", tiles(grid, good).allSatisfy { $0 == "image" }
+                      && main { (1...8).allSatisfy { near(grid.testPixel(good[$0 - 1]), $0 + 40) } })
+                check("hostile: a cut-off photo, an impossible one and an empty one show as photos that could not be shown",
+                      tiles(grid, ["truncated.jpg", "huge.png", "empty.jpg"]) == ["failed", "failed", "failed"], "tiles=\(tiles(grid, ["truncated.jpg", "huge.png", "empty.jpg"]))")
+                check("hostile: text under a photo's name shows as a file", tiles(grid, ["text.heic"]) == ["file"])
+                check("hostile: a pipe and a device are files, and were never opened", tiles(grid, ["pipe.jpg", "zero.png"]) == ["file", "file"] && sent(pipe) == 0 && sent(zero) == 0
+                      && sent(hostile.appendingPathComponent("empty.jpg")) == 0)
+                check("hostile: the photo that kills renderers shows as one that could not be shown", tiles(grid, ["poison.jpg"]) == ["failed"])
+                check("hostile: it was sent twice, the second time alone, and never again", sent(poison) == 2 && main { workerDeaths } == 2,
+                      "sent \(sent(poison)) times, \(main { workerDeaths }) renderers died")
+                // Scrolling away and back asks again for whatever is not settled; the poisoned file must not be among it.
+                main {
+                    grid.zoomIn(nil)
+                    grid.zoomActual(nil)
+                }
+                usleep(600_000)
+                check("hostile: nor is it sent when the grid asks again", sent(poison) == 2 && main { grid.testTile("poison.jpg") } == "failed")
+                check("hostile: no window holding a file was reset", main { documentResets } == 0)
+                check("hostile: the text in the other window is untouched", main { witness.testDocument == witnessDocument && witnessDocument != 0 && witness.testContent === witnessView })
+                if let witnessView {
+                    main { witnessView.selectAll(nil) }
+                    check("hostile: and can still be read from its renderer", copied { witnessView.copy(nil) } == "still here")
+                }
+                check("hostile: the status bar does not say thumbnails are loading once all is settled", !main { hostileDoc.testStatus }.contains("loading"), "status=\(main { hostileDoc.testStatus })")
+
+                // Renderers dying over and over: thumbnails stop being asked for, and say so, until a folder is opened again.
+                main {
+                    loader.testCrashInstead = nil
+                    for _ in 0..<6 { NotificationCenter.default.post(name: Renderer.thumbnailerDidReset, object: nil, userInfo: ["worker": 99]) }
+                }
+                check("pause: six deaths in two minutes pause thumbnails, and the status bar says so", main { loader.isPaused && hostileDoc.testStatus.contains("Thumbnails paused") },
+                      "status=\(main { hostileDoc.testStatus })")
+                let late = hostile.appendingPathComponent("late.jpg")
+                _ = makePhoto(late, bgr: color(60))
+                check("pause: a photo that arrives meanwhile is listed", wait(seconds: 5) { grid.testNames.contains("late.jpg") })
+                usleep(500_000)
+                check("pause: but not sent to a renderer", sent(late) == 0 && main { grid.testTile("late.jpg") } == "pending", "tile=\(main { grid.testTile("late.jpg") })")
+                main {
+                    hostileDoc.testChooseMode(0)
+                    hostileDoc.testChooseMode(1)
+                }
+                if let reopened = content(hostileDoc, PhotoGridView.self) {
+                    check("pause: showing the folder again starts thumbnails again", wait(seconds: 30) { reopened.testTile("late.jpg") == "image" } && !main { loader.isPaused },
+                          "tile=\(main { reopened.testTile("late.jpg") })")
+                    check("pause: what killed renderers before is still not sent", sent(poison) == 2 && main { reopened.testTile("poison.jpg") } == "failed")
+                }
+            } else {
+                check("hostile: the folder opens as a grid", false)
+            }
+            main {
+                loader.testCrashInstead = nil
+                watchers.forEach(NotificationCenter.default.removeObserver)
+            }
+            shut(hostileDoc)
+            shut(witness)
+
+            // --- Names are only ever drawn. The folder of awkward ones from the scan checks, as a grid:
+            // a 255-byte name, control characters, full-width letters, and things that are not files at all.
+            let awkwardDoc = open(shots)
+            size(awkwardDoc)
+            if content(awkwardDoc, FolderContentView.self) != nil {
+                main { awkwardDoc.testChooseMode(1) }
+                if let grid = content(awkwardDoc, PhotoGridView.self) {
+                    main {
+                        awkwardDoc.window?.layoutIfNeeded()
+                        // Smaller tiles, so that every entry is on screen and every name is drawn.
+                        for _ in 0..<2 { grid.zoomOut(nil) }
+                        grid.display()
+                    }
+                    let named = photoNames + ["link.jpg"]
+                    check("names: a folder with fewer photos than other files is a list until asked", true)
+                    check("names: every awkward name is drawn, and the one-byte files behind them come to rest as files",
+                          wait(seconds: 30) { named.allSatisfy { grid.testTile($0) == "file" } } && main { grid.testDraws > 0 && loader.testInFlight == 0 },
+                          "tiles=\(tiles(grid, named))")
+                    check("names: a folder, a pipe, a device and a dangling link named like photos were never opened",
+                          ["album.jpg", "dirlink.jpg", "pipe.jpg", "zero.png", "dangling.heic"].allSatisfy { sent(shots.appendingPathComponent($0)) == 0 }
+                              && tiles(grid, ["album.jpg", "pipe.jpg", "zero.png", "dangling.heic"]) == ["folder", "file", "file", "file"],
+                          "tiles=\(tiles(grid, ["album.jpg", "pipe.jpg", "zero.png", "dangling.heic"]))")
+                    main { grid.zoomActual(nil) }
+                } else {
+                    check("names: the folder can be shown as a grid", false)
+                }
+            } else {
+                check("names: a folder with fewer photos than other files is a list until asked", false)
+            }
+            shut(awkwardDoc)
+
+            // --- Files kept in the cloud are never opened for a thumbnail
+            let cloudy = tmp.appendingPathComponent("ui-cloud")
+            try? FileManager.default.removeItem(at: cloudy)
+            try? FileManager.default.createDirectory(at: cloudy, withIntermediateDirectories: true)
+            let here = (1...8).map { "here \($0).jpg" }
+            for k in 1...8 { _ = makePhoto(cloudy.appendingPathComponent(here[k - 1]), bgr: color(k + 70)) }
+            let away = cloudy.appendingPathComponent("away.jpg")
+            _ = makePhoto(away, bgr: color(80))
+            main { FolderModel.testCloudOnly = ["away.jpg"] }
+            let cloudDoc = open(cloudy)
+            size(cloudDoc)
+            if let grid = content(cloudDoc, PhotoGridView.self) {
+                main { cloudDoc.window?.layoutIfNeeded() }
+                check("cloud: the photos on this Mac get their pictures", wait(seconds: 30) { here.allSatisfy { grid.testTile($0) == "image" } }, "tiles=\(tiles(grid, here))")
+                check("cloud: a photo kept in the cloud shows as one, and is never opened", main { grid.testTile("away.jpg") } == "cloud" && sent(away) == 0,
+                      "tile=\(main { grid.testTile("away.jpg") }) sent=\(sent(away))")
+                check("cloud: the grid is complete without it", main { grid.testFilled } && !main { cloudDoc.testStatus }.contains("loading"))
+                // The same file once it is on this Mac: the mark was all that held it back.
+                main {
+                    FolderModel.testCloudOnly = []
+                    grid.testModel.rescan()
+                }
+                check("cloud: once downloaded it gets its picture like any other", wait(seconds: 30) { grid.testTile("away.jpg") == "image" } && sent(away) > 0)
+            } else {
+                check("cloud: the folder opens as a grid", false)
+            }
+            main { FolderModel.testCloudOnly = [] }
+            shut(cloudDoc)
+
+            // --- What a renderer answers is checked before any of it is shown
+            let bgra: UInt32 = 0x4247_5241
+            func surface(_ width: Int, _ height: Int, format: UInt32 = bgra, bytes: Int = 4) -> IOSurface? {
+                IOSurface(properties: [.width: width, .height: height, .bytesPerElement: bytes, .pixelFormat: format])
+            }
+            func answer(_ n: Int, tier: Int = 320, embeddedOnly: Bool = false, _ status: Int, _ surface: IOSurface?, _ width: Int = 4000, _ height: Int = 3000) -> String {
+                main {
+                    let key = ThumbnailLoader.Key(file: .init(path: "/nowhere/answer \(n).jpg", size: 1, modified: 0), tier: tier)
+                    switch loader.testAnswer(key, embeddedOnly: embeddedOnly, status: status, surface: surface, width: width, height: height) {
+                    case .image(let thumbnail): return thumbnail.sharp ? "sharp" : "preview"
+                    case .failed(let notAnImage): return notAnImage ? "file" : "failed"
+                    case .unknown: return "unknown"
+                    }
+                }
+            }
+            let decoded = ThumbStatus.decoded.rawValue, embedded = ThumbStatus.embedded.rawValue
+            check("answers: a decoded picture of the size asked for is shown", answer(1, decoded, surface(320, 240)) == "sharp")
+            check("answers: a small carried preview is shown until the decode comes", answer(2, embeddedOnly: true, embedded, surface(160, 120)) == "preview")
+            check("answers: a preview as large as the picture itself needs no decode", answer(3, embeddedOnly: true, embedded, surface(100, 80), 100, 80) == "sharp")
+            check("answers: a file that carries no preview waits for its decode", answer(4, embeddedOnly: true, ThumbStatus.noEmbedded.rawValue, nil, 4000, 3000) == "unknown")
+            check("answers: a status that does not exist is a failure", answer(5, 99, surface(320, 240)) == "failed" && answer(6, -1, surface(320, 240)) == "failed")
+            check("answers: a picture without a surface is a failure", answer(7, decoded, nil) == "failed")
+            check("answers: a surface larger than asked for is refused", answer(8, decoded, surface(640, 480)) == "failed" && answer(9, decoded, surface(321, 2)) == "failed")
+            check("answers: a surface in another pixel format is refused", answer(10, decoded, surface(320, 240, format: 0x4C30_3038, bytes: 1)) == "failed")
+            check("answers: an impossible picture size is refused",
+                  answer(11, decoded, surface(320, 240), 0, 3000) == "failed" && answer(12, decoded, surface(320, 240), 4000, 2_000_000) == "failed"
+                      && answer(13, decoded, surface(320, 240), -5, 10) == "failed")
+            check("answers: an answer to a question that was not asked is refused",
+                  answer(14, embeddedOnly: true, decoded, surface(320, 240)) == "failed" && answer(15, embedded, surface(320, 240)) == "failed"
+                      && answer(16, ThumbStatus.noEmbedded.rawValue, nil) == "failed")
+            check("answers: not an image, too large and failed all end without a picture",
+                  answer(17, ThumbStatus.notAnImage.rawValue, nil) == "file" && answer(18, ThumbStatus.tooLarge.rawValue, nil) == "failed" && answer(19, ThumbStatus.failed.rawValue, nil) == "failed")
+            check("answers: a surface sent with a failure is not shown", answer(20, ThumbStatus.failed.rawValue, surface(320, 240)) == "failed")
+            check("answers: a decode that fails leaves the preview already shown", answer(2, ThumbStatus.failed.rawValue, nil) == "sharp")
+            check("answers: a file that times out twice is given up on",
+                  answer(21, ThumbStatus.timedOut.rawValue, nil) == "unknown" && answer(21, ThumbStatus.timedOut.rawValue, nil) == "failed")
+            // Eighty pictures of four megabytes each are more than the cache may hold.
+            for n in 100..<180 { _ = answer(n, tier: 1024, decoded, surface(1024, 1024)) }
+            let kept = main { loader.testHeld }
+            func has(_ n: Int) -> Bool {
+                main {
+                    if case .image = loader.state(.init(file: .init(path: "/nowhere/answer \(n).jpg", size: 1, modified: 0), tier: 1024)) { return true }
+                    return false
+                }
+            }
+            check("cache: surfaces held stay within 256 MB, the oldest going first",
+                  kept.bytes <= 256_000_000 && kept.bytes > 200_000_000 && !has(100) && has(179),
+                  "holding \(byteString(Int64(kept.bytes)))")
+            if let savedCell { UserDefaults.standard.set(savedCell, forKey: "GridCellSize") } else { UserDefaults.standard.removeObject(forKey: "GridCellSize") }
+            if let savedGrid { UserDefaults.standard.set(savedGrid, forKey: "GridForPhotoFolders") } else { UserDefaults.standard.removeObject(forKey: "GridForPhotoFolders") }
+
             // --- Archives: look inside, and inside what is inside, without extracting anything
             let nested = makeZip([("deep.txt", Data("deep inside\n".utf8))])
             let zipURL = tmp.appendingPathComponent("ui.zip")
@@ -697,6 +1413,10 @@ enum UITest {
             shut(htmlDoc)
             UserDefaults.standard.removeObject(forKey: "WebRendering")
 
+            ProcessInfo.processInfo.endActivity(awake)
+            main {
+                if let userFrame { UserDefaults.standard.set(userFrame, forKey: "NSWindow Frame Document") } else { UserDefaults.standard.removeObject(forKey: "NSWindow Frame Document") }
+            }
             print(failures == 0 ? "\nALL PASSED" : "\n\(failures) FAILED")
             exit(failures == 0 ? 0 : 1)
         }

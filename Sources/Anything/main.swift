@@ -22,6 +22,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         applyAppearance()
     }
 
+    /// Whether a folder that is mostly photos opens as a grid of thumbnails without being asked.
+    @objc func togglePhotoGrid(_ sender: Any?) {
+        FolderModel.opensPhotoFoldersAsGrid.toggle()
+        DocumentWindowController.all.forEach { $0.folderPreferenceChanged() }
+    }
+
     @objc func chooseWebRendering(_ sender: NSMenuItem) {
         WebRendering.current = WebRendering(rawValue: sender.representedObject as? String ?? "") ?? .ask
     }
@@ -31,6 +37,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
             item.state = item.representedObject as? String == appearanceChoice ? .on : .off
         }
         if item.action == #selector(toggleOpenInTabs(_:)) { item.state = opensInTabs ? .on : .off }
+        if item.action == #selector(togglePhotoGrid(_:)) { item.state = FolderModel.opensPhotoFoldersAsGrid ? .on : .off }
         if item.action == #selector(chooseWebRendering(_:)) {
             item.state = item.representedObject as? String == WebRendering.current.rawValue ? .on : .off
         }
@@ -222,6 +229,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
             .separator(),
             appearance,
             web,
+            {
+                let i = item("Show Photo Folders as a Grid", #selector(togglePhotoGrid(_:)))
+                i.target = self
+                return i
+            }(),
             .separator(),
             item("Enter Full Screen", #selector(NSWindow.toggleFullScreen(_:)), "f", [.command, .control]),
         ]))

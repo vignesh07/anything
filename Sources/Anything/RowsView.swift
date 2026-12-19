@@ -13,6 +13,10 @@ class RowsView: NSView {
     }
     /// Space reserved at the top for a pinned header; rows start below it.
     var topInset: CGFloat = 0
+    /// For rows that are not lines of text: their height, whatever the font.
+    var rowHeightOverride: CGFloat? {
+        didSet { updateMetrics() }
+    }
     private(set) var rowHeight: CGFloat = 16
     private(set) var charWidth: CGFloat = 7
     var rowCount = 0 {
@@ -46,7 +50,7 @@ class RowsView: NSView {
     required init?(coder: NSCoder) { fatalError() }
 
     private func updateMetrics() {
-        rowHeight = ceil(font.ascender - font.descender + font.leading) + rowPadding
+        rowHeight = rowHeightOverride ?? ceil(font.ascender - font.descender + font.leading) + rowPadding
         charWidth = ("0" as NSString).size(withAttributes: [.font: font]).width
         metricsChanged()
         scroll(toTop: top)
@@ -54,9 +58,14 @@ class RowsView: NSView {
 
     var visibleRows: Int { max(1, Int((bounds.height - topInset) / rowHeight)) }
 
-    private var maxTop: Double {
+    /// The furthest the list scrolls. Text stops two rows past its end, which shows that it has
+    /// ended; rows that are much taller than a line choose their own stop.
+    var maxTop: Double {
         rowCount <= visibleRows ? 0 : Double(rowCount - visibleRows + 2)
     }
+
+    /// How far one notch of a mouse wheel moves. A row is right for text and too far for tall rows.
+    var wheelStep: CGFloat { rowHeight }
 
     func scroll(toTop newTop: Double, x: CGFloat? = nil) {
         top = min(max(0, newTop), maxTop)
@@ -97,7 +106,7 @@ class RowsView: NSView {
     override func scrollWheel(with event: NSEvent) {
         var dy = event.scrollingDeltaY, dx = event.scrollingDeltaX
         if !event.hasPreciseScrollingDeltas {
-            dy *= rowHeight
+            dy *= wheelStep
             dx *= charWidth * 4
         }
         if event.modifierFlags.contains(.shift), dx == 0 {

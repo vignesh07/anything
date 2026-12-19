@@ -19,6 +19,8 @@ final class Renderer {
     /// Posted when a thumbnail renderer dies; `userInfo["worker"]` says which. Windows never hear
     /// of it: a picture nobody opened must not be able to reset one that somebody did.
     static let thumbnailerDidReset = Notification.Name("ThumbnailerDidReset")
+    /// Posted when a thumbnail renderer that died is answering again; `userInfo["worker"]` says which.
+    static let thumbnailerDidReturn = Notification.Name("ThumbnailerDidReturn")
     private static let stride = 1_000_000_000
 
     fileprivate final class Member {
@@ -121,7 +123,11 @@ final class Renderer {
             }
         } as! RendererXPC
         remote.openCount { _ in
-            DispatchQueue.main.async { if member.life == life { member.avoidUntil = .distantPast } }
+            DispatchQueue.main.async {
+                guard member.life == life else { return }
+                member.avoidUntil = .distantPast
+                NotificationCenter.default.post(name: Renderer.thumbnailerDidReturn, object: nil, userInfo: ["worker": member.index])
+            }
         }
     }
 
