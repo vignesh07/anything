@@ -282,6 +282,9 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTo
     var testCanGoBack: Bool { !backStack.isEmpty }
     var testKeptCount: Int { kept.count }
     var testFolderModel: FolderModel? { folderModel }
+    var testBackCount: Int { backStack.count }
+    /// When the last step through photos was asked for, and when any location was last gone to.
+    private(set) var testStepBegan = 0.0
     var testSearchText: String { search.searchField.stringValue }
     var testStatus: String { statusLabel.stringValue }
     var testModeLabels: [String] { modeLabels }
@@ -673,6 +676,60 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTo
     /// Shows another file or folder in this window, releasing the one that was open.
     func navigate(to target: URL) { go(to: Location(url: target)) }
 
+    // MARK: Stepping through photos
+
+    /// Where the file showing sits in the listing of its folder, if that listing is the one in hand.
+    private var photoIndex: Int?
+    /// The way the last step went, so that more is made ready ahead than behind.
+    private var stepDirection = 1
+
+    private func photoPlace() -> (model: FolderModel, index: Int)? {
+        guard location.members.isEmpty, let model = folderModel, model.isLoaded,
+              model.url.standardizedFileURL.path == url.deletingLastPathComponent().standardizedFileURL.path else { return nil }
+        let name = url.lastPathComponent
+        if let known = photoIndex, known < model.entries.count, model.entries[known].name == name { return (model, known) }
+        guard let found = model.entries.firstIndex(where: { $0.name == name }) else { return nil }
+        photoIndex = found
+        return model.entries[found].isPhoto ? (model, found) : nil
+    }
+
+    /// The next photo in a direction. A file kept in the cloud is passed over: showing it would download it.
+    private func photo(from index: Int, _ direction: Int, in model: FolderModel) -> Int? {
+        var i = index + direction
+        while i >= 0, i < model.entries.count {
+            let entry = model.entries[i]
+            if entry.isPhoto, !entry.isFolder, !entry.isCloudOnly { return i }
+            i += direction
+        }
+        return nil
+    }
+
+    /// The photos worth having ready: two the way the user is going, and the one just left.
+    private func photosAround(_ index: Int, in model: FolderModel) -> [ThumbnailLoader.File] {
+        var found: [Int] = []
+        if let next = photo(from: index, stepDirection, in: model) {
+            found.append(next)
+            if let back = photo(from: index, -stepDirection, in: model) { found.append(back) }
+            if let further = photo(from: next, stepDirection, in: model) { found.append(further) }
+        } else if let back = photo(from: index, -stepDirection, in: model) {
+            found.append(back)
+        }
+        return found.map { .init(folder: model.url, entry: model.entries[$0]) }
+    }
+
+    /// Shows the photo before or after this one. It takes this one's place, so that Back still
+    /// returns to the folder, with the photo last shown selected there.
+    func stepPhoto(_ direction: Int) {
+        guard let place = photoPlace(), let next = photo(from: place.index, direction, in: place.model) else { return }
+        let name = place.model.entries[next].name
+        photoIndex = next
+        stepDirection = direction
+        testStepBegan = CACurrentMediaTime()
+        place.model.selectedNames = [name]
+        place.model.revealsSelection = true
+        go(to: Location(url: place.model.url.appendingPathComponent(name)), recording: false)
+    }
+
     func go(to target: Location, recording: Bool = true) {
         guard target != location else { return }
         if isStart {
@@ -833,7 +890,12 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTo
         case (.preview, "html"), (.preview, "svg"):
             install(WebContentView(doc: docID, fileSize: info.size, svg: info.preview == "svg", status: status))
         case (.preview, "image"):
-            install(ImageContentView(doc: docID, width: info.pixelWidth ?? 1, height: info.pixelHeight ?? 1, status: status))
+            let place = photoPlace()
+            let view = ImageContentView(doc: docID, width: info.pixelWidth ?? 1, height: info.pixelHeight ?? 1,
+                                        photo: place.map { .init(folder: $0.model.url, entry: $0.model.entries[$0.index]) },
+                                        neighbours: place.map { photosAround($0.index, in: $0.model) } ?? [], status: status)
+            if place != nil { view.onStep = { [weak self] direction in self?.stepPhoto(direction) } }
+            install(view)
         case (.preview, "pdf"):
             install(PDFContentView(doc: docID, pageSizes: info.pageSizes ?? [], status: status))
         case (.preview, "archive"):
@@ -972,6 +1034,9 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTo
         if docID != 0 { Renderer.shared.proxy.close(docID) }
         kept.forEach { Renderer.shared.proxy.close($0.id) }
         kept = []
+        // A view in a closed window is not told it has left one, and would go on asking for
+        // thumbnails and holding pictures for as long as anything kept the window alive.
+        content?.removeFromSuperview()
         folderModel = nil
         access = []
         NotificationCenter.default.removeObserver(self)

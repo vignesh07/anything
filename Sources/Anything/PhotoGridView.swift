@@ -163,6 +163,14 @@ final class PhotoGridView: RowsView, NSMenuItemValidation {
             restorePending = false
             scroll(toTop: model.top / Double(columns))
         }
+        if model.revealsSelection, bounds.height > 0 {
+            model.revealsSelection = false
+            // Put there, not scrolled to: nothing waits for it to come to rest.
+            if let head {
+                let row = Double(head / columns)
+                if row < top { scroll(toTop: row) } else if row + 1 > top + fits { scroll(toTop: row + 1 - fits) }
+            }
+        }
     }
 
     override func viewDidChangeBackingProperties() {

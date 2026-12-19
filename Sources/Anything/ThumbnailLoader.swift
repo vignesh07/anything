@@ -32,6 +32,14 @@ final class ThumbnailLoader {
             hash = hasher.finalize()
         }
 
+        /// A file in a folder as the listing described it. The grid and the viewer must describe
+        /// the same file the same way, or each would make its own pictures of it.
+        init(folder: URL, entry: DirEntry) {
+            let path = folder.path
+            self.init(path: (path.hasSuffix("/") ? path : path + "/") + entry.name, size: entry.size,
+                      modified: entry.modified?.timeIntervalSinceReferenceDate ?? 0)
+        }
+
         static func == (a: File, b: File) -> Bool {
             a.hash == b.hash && a.size == b.size && a.modified == b.modified && a.path == b.path
         }
@@ -65,6 +73,9 @@ final class ThumbnailLoader {
 
     /// The sizes thumbnails are made at. A few fixed ones, so that zooming reuses what is cached.
     static let tiers = [160, 320, 640, 1024]
+    /// The sizes a photo is made at to fill a window. The same renderers make them, so that the
+    /// photos either side of the one showing can be ready before they are stepped to.
+    static let viewerTiers = [2048, 3072]
 
     private enum Stage {
         /// The file carries no preview: only a decode will give a picture.
@@ -96,6 +107,7 @@ final class ThumbnailLoader {
         var visible: [Key]
         var ahead: [Key]
         var resting: Bool
+        var decodeAhead: Int
         var onArrive: () -> Void
         var stamp: Int
     }
@@ -128,6 +140,8 @@ final class ThumbnailLoader {
     private var oldest: Entry?
     private var held = 0
     private var tiersHeld = Set<Int>()
+    /// The window-size pictures held. Each is tens of megabytes, so only those a viewer has named are kept.
+    private var large = Set<Key>()
 
     private func unlink(_ entry: Entry) {
         if let newer = entry.newer { newer.older = entry.older } else { newest = entry.older }
@@ -154,6 +168,9 @@ final class ThumbnailLoader {
         entry.cost = thumbnail?.surface.allocationSize ?? 0
         held += entry.cost
         if thumbnail != nil { tiersHeld.insert(key.tier) }
+        if thumbnail != nil, key.tier > Self.tiers[Self.tiers.count - 1] { large.insert(key) }
+        // One that arrives after its viewer has moved on is not kept.
+        defer { if large.contains(key), !isKept(key) { trimLarge() } }
         touch(entry)
         // A surface dropped here stays alive for as long as a view is showing it.
         while held > Self.budget || entries.count > Self.maxEntries, let last = oldest, last !== entry {
@@ -179,7 +196,8 @@ final class ThumbnailLoader {
     /// nearest larger one, or failing that the largest smaller one.
     func standIn(for key: Key) -> Thumbnail? {
         guard tiersHeld.contains(where: { $0 != key.tier }) else { return nil }
-        let larger = Self.tiers.filter { $0 > key.tier }, smaller = Self.tiers.filter { $0 < key.tier }.reversed()
+        let every = Self.tiers + Self.viewerTiers
+        let larger = every.filter { $0 > key.tier }, smaller = every.filter { $0 < key.tier }.reversed()
         for tier in larger + smaller where tiersHeld.contains(tier) {
             if let found = entries[Key(file: key.file, tier: tier)]?.thumbnail { return found }
         }
@@ -195,9 +213,11 @@ final class ThumbnailLoader {
     /// probably show next, nearest first. A carried preview is fetched for all of them. Pictures
     /// are only decoded once `resting` says the view has stopped moving, and then for what is
     /// visible and for as much of `ahead` again, which is the next screen.
-    func want(_ owner: AnyObject, visible: [Key], ahead: [Key], resting: Bool, onArrive: @escaping () -> Void) {
+    /// `decodeAhead` is how many of `ahead` to decode as well; left out, as many as are visible.
+    func want(_ owner: AnyObject, visible: [Key], ahead: [Key], resting: Bool, decodeAhead: Int? = nil, onArrive: @escaping () -> Void) {
         stamp += 1
-        wants[ObjectIdentifier(owner)] = Wants(owner: owner, visible: visible, ahead: ahead, resting: resting, onArrive: onArrive, stamp: stamp)
+        wants[ObjectIdentifier(owner)] = Wants(owner: owner, visible: visible, ahead: ahead, resting: resting,
+                                               decodeAhead: decodeAhead ?? visible.count, onArrive: onArrive, stamp: stamp)
         // What is on screen is the last thing to give up when memory runs short.
         for key in visible { if let entry = entries[key] { touch(entry) } }
         pump()
@@ -205,7 +225,48 @@ final class ThumbnailLoader {
 
     func forget(_ owner: AnyObject) {
         wants[ObjectIdentifier(owner)] = nil
+        guard let left = largeKept.removeValue(forKey: ObjectIdentifier(owner)) else { return }
+        // The viewer of the next photo replaces this one, and wants the pictures this one had
+        // made ready for it: they are held until it has said so, or for a moment if none comes.
+        departed.formUnion(left)
+        departures += 1
+        let mine = departures
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in
+            guard let self, self.departures == mine else { return }
+            self.departed = []
+            self.trimLarge()
+        }
     }
+
+    /// The window-size pictures each viewer has said it is using.
+    private var largeKept: [ObjectIdentifier: Set<Key>] = [:]
+    /// Those of viewers that have just gone.
+    private var departed = Set<Key>()
+    private var departures = 0
+
+    /// Names the only window-size pictures `owner` still has a use for; the rest of its are let go.
+    /// Stepping through a folder would otherwise push the grid's thumbnails out of the cache a
+    /// screenful at a time.
+    func keepLarge(_ keep: Set<Key>, for owner: AnyObject) {
+        largeKept[ObjectIdentifier(owner)] = keep
+        departed = []
+        trimLarge()
+    }
+
+    private func isKept(_ key: Key) -> Bool { departed.contains(key) || largeKept.values.contains { $0.contains(key) } }
+
+    private func trimLarge() {
+        for key in large where !isKept(key) {
+            if let entry = entries[key] {
+                unlink(entry)
+                held -= entry.cost
+                entries[key] = nil
+            }
+            large.remove(key)
+        }
+    }
+
+    var testLargeHeld: Int { large.count }
 
     // MARK: Workers
 
@@ -291,7 +352,7 @@ final class ThumbnailLoader {
             if want.resting { for key in want.visible { consider(key, decode: true) } }
             for key in want.ahead { consider(key, decode: nil) }
             if want.resting {
-                let next = want.ahead.prefix(want.visible.count)
+                let next = want.ahead.prefix(want.decodeAhead)
                 for key in next { consider(key, decode: false) }
                 for key in next { consider(key, decode: true) }
             }

@@ -485,6 +485,64 @@ enum UITest {
                     sleep(6)
                     print("PERF  released")
 
+                    // Stepping through photos: 12 MP each, shown to fill the window.
+                    main { grid.testScroll(toItem: 30_000) }
+                    let chosen = main { grid.testNames[30_003] }
+                    _ = wait(seconds: 30) { loader.testInFlight == 0 && grid.testTile(chosen) == "image" }
+                    func showing() -> ImageContentView? { main { perfDoc.window?.layoutIfNeeded(); return perfDoc.testContent as? ImageContentView } }
+                    /// Waits for the viewer of another photo than `last`, and for it to have been laid out.
+                    func nextViewer(after last: ImageContentView?) -> ImageContentView? {
+                        var found: ImageContentView?
+                        let deadline = Date().addingTimeInterval(10)
+                        while found == nil, Date() < deadline {
+                            if let now = showing(), now !== last { found = now } else { usleep(500) }
+                        }
+                        return found
+                    }
+                    let opening = main { CACurrentMediaTime() }
+                    click(grid, 30_003)
+                    press(36, grid)
+                    if let first = nextViewer(after: nil) {
+                        _ = wait(seconds: 20) { first.testSharpAt != nil }
+                        let shown = main { (first.testFirstAt.map { $0 - opening }, first.testSharpAt.map { $0 - opening }, first.testShown?.edge ?? 0) }
+                        print("PERF  open a photo from the grid (window 1400 x 1000): the grid's thumbnail is up \(ms(shown.0)) after Return, the picture at \(shown.2) px \(ms(shown.1)) after")
+                        // One step at a time, as when looking at each photo: the next is ready before it is asked for.
+                        var waits: [Double] = [], frames: [Double] = [], firstFrameSharp = 0
+                        var current = first
+                        for _ in 0..<40 {
+                            _ = wait(seconds: 20) { loader.testInFlight == 0 }
+                            press(124, current)
+                            guard let next = nextViewer(after: current) else { break }
+                            if main({ next.testShown?.sharp == true && next.testSharpAt != nil }) { firstFrameSharp += 1 }
+                            _ = wait(seconds: 20) { next.testSharpAt != nil }
+                            if let took = main({ next.testSharpAt.map { $0 - perfDoc.testStepBegan } }) { waits.append(took) }
+                            if let took = main({ next.testFirstAt.map { $0 - perfDoc.testStepBegan } }) { frames.append(took) }
+                            current = next
+                        }
+                        if !waits.isEmpty {
+                            print("PERF  step to the next photo, pausing on each: the picture that fills the window is up "
+                                + String(format: "%.1f ms after the key on average, %.1f ms at worst, over %d steps; ", waits.reduce(0, +) / Double(waits.count) * 1000, (waits.max() ?? 0) * 1000, waits.count)
+                                + "\(firstFrameSharp) of them had it in the viewer's first frame, which came "
+                                + String(format: "%.1f ms after the key on average", frames.reduce(0, +) / Double(max(frames.count, 1)) * 1000))
+                        }
+                        // The key held down: a step as soon as the last one is on screen, with nothing waited for.
+                        let began = Date()
+                        var steps = 0, sharpAtOnce = 0
+                        for _ in 0..<200 {
+                            press(124, current)
+                            guard let next = nextViewer(after: current) else { break }
+                            steps += 1
+                            if main({ next.testShown?.sharp == true && next.testSharpAt != nil }) { sharpAtOnce += 1 }
+                            current = next
+                        }
+                        let took = Date().timeIntervalSince(began)
+                        _ = wait(seconds: 20) { loader.testInFlight == 0 }
+                        print("PERF  step with the key held down: \(steps) photos in \(String(format: "%.2f s", took)), \(String(format: "%.0f", Double(steps) / took)) a second; "
+                            + "\(sharpAtOnce) were sharp in their first frame, the rest showed their thumbnail first. "
+                            + "Afterwards the app's footprint is \(byteString(footprint())) and \(main { loader.testLargeHeld }) window-size pictures are kept")
+                        main { perfDoc.goBack(nil) }
+                    }
+
                     // What the renderers can do when asked directly: twelve requests in flight over the three of them.
                     func rate(_ kind: String, embeddedOnly: Bool, count: Int) -> String {
                         let files = sources.filter { $0.hasPrefix(kind) }.map { originals.appendingPathComponent($0) }
@@ -1566,8 +1624,10 @@ enum UITest {
                     check("rest: a grid put back where it was left does not wait as if it had been scrolled there", main { back.testDisturbed == 0 && back.testResting },
                           "waited \(main { back.testDisturbed }) times")
                     check("grid: with the photo that was opened still selected", main { back.testSelectedNames } == [shot(61)])
+                    // The photo that was opened and the three beside it were made again at window size, for the viewer; the rest were not touched.
                     check("grid: and its pictures back on screen without being asked for again",
-                          main { (60..<72).allSatisfy { back.testTile(shot($0)) == "image" } } && (60..<72).map { sent(shots120.appendingPathComponent(shot($0))) } == asked,
+                          main { (60..<72).allSatisfy { back.testTile(shot($0)) == "image" } }
+                              && (64..<72).map { sent(shots120.appendingPathComponent(shot($0))) } == Array(asked[4...]),
                           "tiles=\(main { (60..<72).map { back.testTile(shot($0)) } })")
                     let resized = main { () -> (top: Int, waits: Int) in
                         back.zoomIn(nil)
@@ -1608,6 +1668,130 @@ enum UITest {
                 check("grid: the larger folder opens as a grid", false)
             }
             shut(manyDoc)
+
+            // --- Stepping: the photos of a folder shown one after another, each ready before it is asked for
+            let stepDoc = open(shots120)
+            size(stepDoc)
+            if let grid = content(stepDoc, PhotoGridView.self), wait({ grid.testNames.count == 120 }) {
+                main { stepDoc.window?.layoutIfNeeded() }
+                _ = wait(seconds: 20) { (0..<12).allSatisfy { grid.testTile(shot($0)) == "image" } }
+                func held() -> Int {
+                    var count = -1
+                    let asked = DispatchSemaphore(value: 0)
+                    main { Renderer.shared.proxy.openCount { count = $0; asked.signal() } }
+                    _ = asked.wait(timeout: .now() + 5)
+                    return count
+                }
+                /// The viewer once it shows `name`, with what it had on screen the moment it was laid out.
+                func viewer(_ name: String) -> (view: ImageContentView, first: (edge: Int, sharp: Bool)?)? {
+                    var found: (ImageContentView, (edge: Int, sharp: Bool)?)?
+                    _ = wait {
+                        guard stepDoc.url.lastPathComponent == name, let view = stepDoc.testContent as? ImageContentView else { return false }
+                        stepDoc.window?.layoutIfNeeded()
+                        found = (view, view.testShown)
+                        return true
+                    }
+                    return found
+                }
+                let heldBefore = held()
+                click(grid, 1)
+                press(36, grid)
+                if let opened = viewer(shot(1)) {
+                    check("step: a photo opened from the grid is on screen at once, from the grid's own thumbnail", (opened.first?.edge ?? 0) >= 160,
+                          "first=\(String(describing: opened.first))")
+                    check("step: then at its full size, from the thumbnail renderers", wait { opened.view.testShown?.edge == 640 && opened.view.testShown?.sharp == true },
+                          "shown=\(String(describing: main { opened.view.testShown }))")
+                    check("step: the document was not asked for the same pixels again", main { opened.view.testLoaded } == 0)
+                    let ahead = [shot(2), shot(3), shot(0)].map { shots120.appendingPathComponent($0) }
+                    check("step: the photos either side are made ready meanwhile", wait { ahead.allSatisfy { (loader.testSent[$0.path] ?? 0) >= 2 } },
+                          "sent=\(ahead.map(sent))")
+                    _ = wait { loader.testInFlight == 0 }
+                    press(124, opened.view)
+                    if let next = viewer(shot(2)) {
+                        check("step: right arrow shows the next photo, sharp in its first frame", next.first?.edge == 640 && next.first?.sharp == true,
+                              "first=\(String(describing: next.first))")
+                        check("step: Back is not filled with photos stepped through", main { stepDoc.testBackCount } == 1, "back=\(main { stepDoc.testBackCount })")
+                        press(123, next.view)
+                        check("step: left arrow goes back one", viewer(shot(1)) != nil, "at \(main { stepDoc.url.lastPathComponent })")
+                    } else {
+                        check("step: right arrow shows the next photo", false, "at \(main { stepDoc.url.lastPathComponent })")
+                    }
+                    if let one = viewer(shot(1)) {
+                        press(123, one.view)
+                        if let zero = viewer(shot(0)) {
+                            press(123, zero.view)
+                            usleep(200_000)
+                            check("step: left of the first photo stays put", main { stepDoc.url.lastPathComponent } == shot(0))
+                            press(49, zero.view)
+                            check("step: space goes on to the next", viewer(shot(1)) != nil)
+                        }
+                    }
+                    // A file kept in the cloud is passed over, and never handed to a renderer.
+                    _ = wait { loader.testInFlight == 0 }
+                    let away = shots120.appendingPathComponent(shot(3)), awayBefore = sent(away)
+                    main { FolderModel.testCloudOnly = [shot(3)]; stepDoc.testFolderModel?.rescan() }
+                    _ = wait { stepDoc.testFolderModel?.entries.first { $0.name == shot(3) }?.isCloudOnly == true }
+                    if let one = viewer(shot(1)) { press(124, one.view) }
+                    if let two = viewer(shot(2)) {
+                        press(124, two.view)
+                        check("step: a photo kept in the cloud is stepped over", viewer(shot(4)) != nil, "at \(main { stepDoc.url.lastPathComponent })")
+                    }
+                    _ = wait { loader.testInFlight == 0 }
+                    check("step: and is not read ahead either", sent(away) == awayBefore, "sent \(sent(away)) times, \(awayBefore) before")
+                    main { FolderModel.testCloudOnly = []; stepDoc.testFolderModel?.rescan() }
+                    _ = wait { stepDoc.testFolderModel?.entries.first { $0.name == shot(3) }?.isCloudOnly == false }
+                    // Holding the key down: forty photos, each taking the last one's place.
+                    for i in 5...44 {
+                        guard let at = viewer(shot(i - 1)) else { break }
+                        press(124, at.view)
+                    }
+                    check("step: forty steps on arrive at the fortieth photo", viewer(shot(44)) != nil, "at \(main { stepDoc.url.lastPathComponent })")
+                    _ = wait { loader.testInFlight == 0 }
+                    // Not inside `wait`: counting hops to the main thread itself.
+                    var heldAfter = held()
+                    for _ in 0..<40 where heldAfter > heldBefore + 4 { usleep(100_000); heldAfter = held() }
+                    check("step: the renderers hold the photo showing and the few just left, not all forty", heldAfter <= heldBefore + 4, "renderer holds \(heldAfter) documents, \(heldBefore) before")
+                    check("step: only the window-size pictures around the one showing are kept", wait { loader.testLargeHeld <= 4 }, "kept \(main { loader.testLargeHeld })")
+                    main { stepDoc.goBack(nil) }
+                    if let back = content(stepDoc, PhotoGridView.self) {
+                        main { stepDoc.window?.layoutIfNeeded() }
+                        check("step: Back returns to the grid with the photo last shown selected", main { back.testSelectedNames } == [shot(44)],
+                              "selected=\(main { back.testSelectedNames })")
+                        check("step: and brought into view", main { back.testTile(shot(44)) != "offscreen" }, "top=\(main { back.testTopItem })")
+                    } else {
+                        check("step: Back returns to the grid", false)
+                    }
+                } else {
+                    check("step: Return opens the photo", false)
+                }
+            } else {
+                check("step: the folder opens as a grid", false)
+            }
+            shut(stepDoc)
+
+            // What the loader promises about window-size pictures, asked of it directly: a viewer's
+            // are kept, one nobody named is not, and a viewer that goes leaves its own for the next.
+            do {
+                let first = NSObject(), second = NSObject()
+                func big(_ n: Int) -> ThumbnailLoader.Key { .init(file: .init(path: "/nowhere/big \(n).jpg", size: 1, modified: 1), tier: 2048) }
+                func arrive(_ n: Int) {
+                    let surface = IOSurface(properties: [.width: 64, .height: 48, .bytesPerElement: 4, .pixelFormat: 0x4247_5241 as UInt32])
+                    _ = loader.testAnswer(big(n), embeddedOnly: false, status: ThumbStatus.decoded.rawValue, surface: surface, width: 64, height: 48)
+                }
+                func kept(_ n: Int) -> Bool { if case .image = loader.state(big(n)) { return true } else { return false } }
+                main {
+                    loader.keepLarge([big(1), big(2)], for: first)
+                    (1...3).forEach(arrive)
+                }
+                check("large: the pictures a viewer named are kept, and one nobody named is not", main { kept(1) && kept(2) && !kept(3) },
+                      "kept \(main { (1...3).map(kept) })")
+                main { loader.forget(first) }
+                check("large: a viewer that goes leaves its pictures for the one that takes its place", main { kept(1) && kept(2) })
+                main { loader.keepLarge([big(2)], for: second) }
+                check("large: which keeps those it names and lets the rest go", main { kept(2) && !kept(1) })
+                main { loader.forget(second) }
+                check("large: with no viewer to follow they are let go after a moment", main { kept(2) } && wait(seconds: 4) { !kept(2) })
+            }
 
             // --- A hostile folder: bad files fail on their own tiles, and one that kills a renderer is given up on
             let hostile = tmp.appendingPathComponent("ui-hostile")

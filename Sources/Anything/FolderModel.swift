@@ -26,6 +26,9 @@ final class FolderModel {
     /// as it arrives; counting in items lets a list and a grid hand the position to each other.
     var top: Double = 0
     var selectedNames: Set<String> = []
+    /// Set when the selection was changed from outside the view, as by stepping through photos:
+    /// the view that shows the folder next brings the selection into sight.
+    var revealsSelection = false
 
     private var waiting: [() -> Void] = []
     private var watcher: DispatchSourceFileSystemObject?
