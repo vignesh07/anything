@@ -151,13 +151,14 @@ Nikon, Sony, Fujifilm, Panasonic, Olympus, Pentax, Leica, Samsung and an iPhone
 DNG, both outside the sandbox and sealed in it. macOS cannot develop the Samsung
 NX1's sensor data; its stored preview is shown instead. The photo figures are
 from synthetic files except where it says real; half the generated HEICs carry
-no preview, which real iPhone photos do, so filling a screen is likely quicker
-in practice than the 572 ms above. The scroll figures include drawing and the
+no preview. iPhone photos normally carry one, which would make filling a screen
+quicker than the 572 ms above, but no real iPhone library was measured. The scroll figures include drawing and the
 flush to the window server but not its compositing. Nothing here has been
 measured head to head against another photo browser's interface, only against
 the two command-line tools above, so no claim is made about being the fastest
-one. After scrolling all 50,000 photos the app and its helpers hold about 505 MB,
-256 MB of it the thumbnail cache.
+one. After scrolling all 50,000 photos the app itself holds 310 MB; with its
+helpers, which are charged for the 256 MB thumbnail cache, about 505 MB
+(`scripts/footprint.sh`, from an earlier run of the same test).
 
 Read these with care. Everything was cached, so this measures memory speed, not
 disk. From a cold cache the SSD is the limit: indexing the same 4.29 GB log
