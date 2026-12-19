@@ -24,7 +24,9 @@ enum ImageSource {
         // the answer is only believed if it is RAW and has something to show.
         guard let raw = CGImageSourceCreateWithData(data, hinted as CFDictionary),
               let type = CGImageSourceGetType(raw) as String?, isRAW(type), CGImageSourceGetCount(raw) > 0 else { return plain }
-        if pixelSize(raw) == nil, CGImageSourceGetCount(plain) > 0 { return plain }
+        // A camera macOS cannot develop states no size. Its file is still better shown by the
+        // preview the RAW reader finds than by the stub the TIFF reader does.
+        if pixelSize(raw) == nil, CGImageSourceGetCount(plain) > 0, carriedPreview(raw, edge: 16384) == nil { return plain }
         return raw
     }
 
@@ -159,6 +161,7 @@ enum ImageSource {
         }
         guard u16(2) == 42, var directory = u32(4) else { return nil }
         var orientation = 1
+        var jpegOrientation: Int?
         var jpeg: Range<Int>?
         var pixels: (range: Range<Int>, width: Int, height: Int)?
         for index in 0..<2 {
@@ -178,7 +181,8 @@ enum ImageSource {
             }
             var found = within(tags[0x0201], tags[0x0202])
             if found == nil, tags[0x0103] == 6 || tags[0x0103] == 7 { found = within(tags[0x0111], tags[0x0117]) }
-            if let found, found.count < jpeg?.count ?? .max { jpeg = found }
+            // A thumbnail that says which way up it is goes by that, not by what the picture says.
+            if let found, found.count < jpeg?.count ?? .max { (jpeg, jpegOrientation) = (found, tags[0x0112]) }
             if tags[0x0103] == 1, tags[0x0115] == 3, tags[0x0106] == 2, let w = tags[0x0100], let h = tags[0x0101],
                w >= 16, h >= 16, w <= 1024, h <= 1024, let range = within(tags[0x0111], tags[0x0117]), range.count == w * h * 3 {
                 pixels = (range, w, h)
@@ -189,8 +193,12 @@ enum ImageSource {
         var image: CGImage?
         if let jpeg, let part = CFDataCreateWithBytesNoCopy(nil, start + jpeg.lowerBound, jpeg.count, kCFAllocatorNull),
            let source = CGImageSourceCreateWithData(part, [kCGImageSourceTypeIdentifierHint: "public.jpeg", kCGImageSourceShouldCache: false] as CFDictionary),
-           CGImageSourceGetType(source) as String? == "public.jpeg", let size = pixelSize(source), size.width <= 2048, size.height <= 2048 {
-            image = CGImageSourceCreateImageAtIndex(source, 0, nil)
+           CGImageSourceGetType(source) as String? == "public.jpeg", let size = pixelSize(source), size.width <= 8192, size.height <= 8192 {
+            // One larger than was asked for is scaled as it is decoded, which costs less than decoding it whole.
+            image = max(size.width, size.height) <= edge ? CGImageSourceCreateImageAtIndex(source, 0, nil)
+                : CGImageSourceCreateThumbnailAtIndex(source, 0, [kCGImageSourceCreateThumbnailFromImageAlways: true,
+                                                                   kCGImageSourceThumbnailMaxPixelSize: edge] as CFDictionary)
+            if image != nil, let own = jpegOrientation { orientation = own }
         }
         if image == nil, let pixels, let provider = CGDataProvider(data: Data(bytes: start + pixels.range.lowerBound, count: pixels.range.count) as CFData) {
             image = CGImage(width: pixels.width, height: pixels.height, bitsPerComponent: 8, bitsPerPixel: 24, bytesPerRow: pixels.width * 3,

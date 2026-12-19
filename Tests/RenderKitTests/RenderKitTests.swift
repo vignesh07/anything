@@ -1623,8 +1623,10 @@ final class ThumbnailTests: XCTestCase {
         for orientation in [2, 4, 5, 7, 0, 9] {
             XCTAssertNil(ImageSource.stub(tiffWithThumbnail(small, orientation: orientation) as CFData, noLargerThan: 320), "orientation \(orientation)")
         }
-        // Larger than was asked for, it is no use as a quick answer.
-        XCTAssertNil(ImageSource.stub(tiffWithThumbnail(small, orientation: 1) as CFData, noLargerThan: 100))
+        // Larger than was asked for, it is scaled down as it is decoded, and still stands the right way up.
+        let scaled = try XCTUnwrap(ImageSource.stub(tiffWithThumbnail(small, orientation: 6) as CFData, noLargerThan: 100))
+        XCTAssertEqual([scaled.width, scaled.height], [75, 100])
+        XCTAssertEqual(try colours(scaled), try colours(try XCTUnwrap(ImageSource.stub(tiffWithThumbnail(small, orientation: 6) as CFData, noLargerThan: 320))))
         // A length that runs past the end, or bytes that are not a JPEG, are not followed.
         XCTAssertNil(ImageSource.stub(tiffWithThumbnail(small, orientation: 1, claimedLength: small.count + 1) as CFData, noLargerThan: 320))
         XCTAssertNil(ImageSource.stub(tiffWithThumbnail(Data(repeating: 0x41, count: 4000), orientation: 1) as CFData, noLargerThan: 320))

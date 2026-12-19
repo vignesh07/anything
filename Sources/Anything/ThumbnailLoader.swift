@@ -487,7 +487,8 @@ final class ThumbnailLoader {
         case (.embedded, true):
             // Sharp enough if it is as large as was asked for, or as large as the picture itself.
             let wanted = min(key.tier, max(reply.width, reply.height))
-            if let preview = picture(sharp: max(reply.surface?.width ?? 0, reply.surface?.height ?? 0) >= wanted) {
+            // Within a few pixels of what was asked is what was asked: previews are stored at rounded sizes.
+            if let preview = picture(sharp: max(reply.surface?.width ?? 0, reply.surface?.height ?? 0) * 100 >= wanted * 97) {
                 store(key, preview.sharp ? .sharp : .preview, preview)
             } else {
                 store(key, .failed(notAnImage: false))
