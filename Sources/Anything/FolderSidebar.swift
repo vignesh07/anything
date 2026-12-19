@@ -9,7 +9,27 @@ final class FolderSidebar: NSView, NSOutlineViewDataSource, NSOutlineViewDelegat
         let isFolder: Bool
         let isCloudOnly: Bool
         /// Nil until the folder has been read, which happens off the main thread.
-        var children: [Node]?
+        var children: [Node]? { didSet { named = nil } }
+        /// The children by name. Stepping through the photos of a large folder looks one up on
+        /// every key press. It is made along with the children when a folder is read, off the
+        /// main thread, and otherwise the first time one is looked for.
+        private var named: [String: Node]?
+
+        static func table(_ children: [Node], names: [String]) -> [String: Node] {
+            var table = [String: Node](minimumCapacity: children.count)
+            for (child, name) in zip(children, names) { table[name] = child }
+            return table
+        }
+
+        func adopt(_ nodes: [Node], named table: [String: Node]) {
+            children = nodes
+            named = table
+        }
+
+        func child(named name: String) -> Node? {
+            if named == nil, let children { named = Self.table(children, names: children.map(\.url.lastPathComponent)) }
+            return named?[name]
+        }
         var loading = false
 
         init(url: URL, isFolder: Bool, isCloudOnly: Bool = false) {
@@ -83,10 +103,11 @@ final class FolderSidebar: NSView, NSOutlineViewDataSource, NSOutlineViewDelegat
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             let entries = DirectoryScanner.scan(url, limit: 200_000).entries
             let nodes = entries.map { Node(url: url.appendingPathComponent($0.name), isFolder: $0.isFolder, isCloudOnly: $0.isCloudOnly) }
+            let table = Node.table(nodes, names: entries.map(\.name))
             DispatchQueue.main.async {
                 guard let self else { return }
                 node.loading = false
-                node.children = nodes
+                node.adopt(nodes, named: table)
                 self.quiet = true
                 self.outline.reloadItem(node === self.root ? nil : node, reloadChildren: true)
                 self.quiet = false
@@ -179,13 +200,13 @@ final class FolderSidebar: NSView, NSOutlineViewDataSource, NSOutlineViewDelegat
         let parts = url.standardizedFileURL.pathComponents.dropFirst(root.url.standardizedFileURL.pathComponents.count)
         pendingReveal = nil
         for part in parts {
-            guard let children = folder.children else {
+            guard folder.children != nil else {
                 // Not read yet: finish revealing when it has been.
                 pendingReveal = url
                 load(folder)
                 break
             }
-            guard let next = children.first(where: { $0.url.lastPathComponent == part }) else { return }
+            guard let next = folder.child(named: part) else { return }
             chain.append(next)
             folder = next
         }
