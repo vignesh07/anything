@@ -1808,6 +1808,86 @@ enum UITest {
             }
             shut(stepDoc)
 
+            // --- Stacking: a RAW file and the JPEG the camera wrote beside it, shown as one photo in the grid
+            do {
+                let shoot = tmp.appendingPathComponent("ui-stacks")
+                try? FileManager.default.removeItem(at: shoot)
+                try? FileManager.default.createDirectory(at: shoot, withIntermediateDirectories: true)
+                let names = ["A.NEF", "a.jpg", "b.c.cr2", "b.c.JPG", "lone.arw", "only.jpg", "two.dng", "two.nef", "two.jpg", "h.heic", "h.raf", "notes.txt",
+                             "p1.jpg", "p2.jpg", "p3.jpg", "p4.jpg"]
+                for (k, name) in names.enumerated() {
+                    if name == "notes.txt" { try? Data("words".utf8).write(to: shoot.appendingPathComponent(name)); continue }
+                    _ = makePhoto(shoot.appendingPathComponent(name), width: 320, height: 240, bgr: color(k + 60), thumbnail: true)
+                }
+                let wasStacking = main { FolderModel.stacksRawWithJpeg }
+                main { FolderModel.stacksRawWithJpeg = false }
+                let stackDoc = open(shoot)
+                size(stackDoc)
+                let stacker = main { NSApp.delegate as? AppDelegate }
+                if let grid = content(stackDoc, PhotoGridView.self), wait({ grid.testNames.count == names.count }) {
+                    let item = NSMenuItem(title: "Stack RAW + JPEG Pairs", action: #selector(AppDelegate.toggleStacking(_:)), keyEquivalent: "")
+                    check("stack: off unless asked for, and every file is its own tile", main { stacker?.validateMenuItem(item) == true && item.state == .off } && main { grid.testNames.count } == names.count)
+                    main { stacker?.toggleStacking(nil) }
+                    let hidden: Set<String> = ["A.NEF", "b.c.cr2", "two.dng", "two.nef", "h.raf"]
+                    check("stack: on, a RAW file with a picture of the same name stands behind it, whatever the case and however many dots",
+                          wait { Set(grid.testNames) == Set(names).subtracting(hidden) }, "names=\(main { grid.testNames.sorted() })")
+                    check("stack: a RAW file alone, and a JPEG alone, are left as they are", main { grid.testNames.contains("lone.arw") && grid.testNames.contains("only.jpg") })
+                    let model = main { stackDoc.testFolderModel }
+                    check("stack: two RAW files behind one picture; a JPEG before a HEIC",
+                          main { model?.stackBehind["two.jpg"].map(Set.init) == ["two.dng", "two.nef"] && model?.stackBehind["h.heic"] == ["h.raf"] && model?.stackBehind["a.jpg"] == ["A.NEF"] },
+                          "behind=\(main { model?.stackBehind ?? [:] })")
+                    check("stack: the status bar says how many are stacked, beside the count of what is there",
+                          wait { stackDoc.testStatus.contains("16 items") && stackDoc.testStatus.contains("5 RAW stacked") }, "status=\(main { stackDoc.testStatus })")
+                    check("stack: the menu shows it on", main { stacker?.validateMenuItem(item) == true && item.state == .on })
+                    // Opening: the picture in front, or with Option the RAW file behind it.
+                    if let at = main({ grid.testNames.firstIndex(of: "a.jpg") }) {
+                        click(grid, at)
+                        press(36, grid)
+                        check("stack: a stacked photo opens as its picture", wait { stackDoc.url.lastPathComponent == "a.jpg" && stackDoc.testContent is ImageContentView })
+                        if let picture = content(stackDoc, ImageContentView.self) {
+                            var seen: [String] = []
+                            for _ in 0..<12 {
+                                let before = main { stackDoc.url.lastPathComponent }
+                                press(124, picture)
+                                _ = wait(seconds: 1) { stackDoc.url.lastPathComponent != before }
+                                let now = main { stackDoc.url.lastPathComponent }
+                                if now == before { break }
+                                seen.append(now)
+                            }
+                            check("stack: stepping goes from stack to stack, never to a RAW file behind one",
+                                  !seen.isEmpty && seen.allSatisfy { !hidden.contains($0) } && seen.contains("lone.arw"), "stepped to \(seen)")
+                        }
+                        main { stackDoc.goBack(nil) }
+                    }
+                    if let back = content(stackDoc, PhotoGridView.self), wait({ back.testNames.contains("a.jpg") }), let at = main({ back.testNames.firstIndex(of: "a.jpg") }) {
+                        main { back.testOpensRaw = true }
+                        click(back, at)
+                        press(36, back)
+                        check("stack: with Option it opens as the RAW file behind", wait { stackDoc.url.lastPathComponent == "A.NEF" }, "opened \(main { stackDoc.url.lastPathComponent })")
+                        main { stackDoc.goBack(nil) }
+                    }
+                    // The list is the folder as it is.
+                    _ = content(stackDoc, PhotoGridView.self)
+                    main { stackDoc.testChooseMode(0) }
+                    check("stack: the list shows every file", content(stackDoc, FolderContentView.self).map { list in wait { list.testNames.count == names.count } } ?? false)
+                    main { stackDoc.testChooseMode(1) }
+                    if let again = content(stackDoc, PhotoGridView.self) {
+                        // Take the picture away and the RAW file is a photo of its own again.
+                        try? FileManager.default.removeItem(at: shoot.appendingPathComponent("a.jpg"))
+                        check("stack: when the picture in front is deleted, the RAW file behind it comes forward",
+                              wait(seconds: 6) { again.testNames.contains("A.NEF") && !again.testNames.contains("a.jpg") } && wait { stackDoc.testStatus.contains("4 RAW stacked") },
+                              "names=\(main { again.testNames.sorted() }) status=\(main { stackDoc.testStatus })")
+                        main { stacker?.toggleStacking(nil) }
+                        check("stack: off again, every file is its own tile", wait { again.testNames.count == names.count - 1 } && main { !stackDoc.testStatus.contains("stacked") },
+                              "count=\(main { again.testNames.count })")
+                    }
+                } else {
+                    check("stack: the folder opens as a grid", false)
+                }
+                shut(stackDoc)
+                main { FolderModel.stacksRawWithJpeg = wasStacking }
+            }
+
             // --- The facts beside a photo: read in the renderer, and believed only as far as they can be checked
             do {
                 var hostile = PhotoInfo()

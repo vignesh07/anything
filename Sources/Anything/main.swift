@@ -27,6 +27,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         DocumentWindowController.all.forEach { $0.folderPreferenceChanged() }
     }
 
+    /// Whether a RAW file and the JPEG beside it are one photo in the grid.
+    @objc func toggleStacking(_ sender: Any?) {
+        FolderModel.stacksRawWithJpeg.toggle()
+        DocumentWindowController.all.forEach { $0.stackingChanged() }
+    }
+
     @objc func chooseWebRendering(_ sender: NSMenuItem) {
         WebRendering.current = WebRendering(rawValue: sender.representedObject as? String ?? "") ?? .ask
     }
@@ -39,6 +45,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         if item.action == #selector(toggleReopen(_:)) { item.state = reopensLastLocation ? .on : .off }
         if item.action == #selector(clearRecent(_:)) { return !RecentPlaces.all.isEmpty }
         if item.action == #selector(togglePhotoGrid(_:)) { item.state = FolderModel.opensPhotoFoldersAsGrid ? .on : .off }
+        if item.action == #selector(toggleStacking(_:)) { item.state = FolderModel.stacksRawWithJpeg ? .on : .off }
         if item.action == #selector(chooseWebRendering(_:)) {
             item.state = item.representedObject as? String == WebRendering.current.rawValue ? .on : .off
         }
@@ -293,6 +300,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
             web,
             {
                 let i = item("Show Photo Folders as a Grid", #selector(togglePhotoGrid(_:)))
+                i.target = self
+                return i
+            }(),
+            {
+                let i = item("Stack RAW + JPEG Pairs", #selector(toggleStacking(_:)))
                 i.target = self
                 return i
             }(),

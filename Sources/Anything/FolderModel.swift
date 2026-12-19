@@ -51,6 +51,55 @@ final class FolderModel {
         set { UserDefaults.standard.set(newValue, forKey: "GridForPhotoFolders") }
     }
 
+    /// Whether a camera's RAW file and the JPEG it wrote beside it are shown as one photo in the
+    /// grid. Off unless asked for: a viewer shows what is on the disk. The list always shows both.
+    static var stacksRawWithJpeg: Bool {
+        get { UserDefaults.standard.bool(forKey: "StackRawWithJpeg") }
+        set { UserDefaults.standard.set(newValue, forKey: "StackRawWithJpeg") }
+    }
+
+    /// RAW files that stand behind a picture of the same name, by name, and for each such picture
+    /// the RAW files behind it. Empty unless stacking is on.
+    private(set) var stackedAway: Set<String> = []
+    private(set) var stackBehind: [String: [String]] = [:]
+    /// What the grid shows: `entries`, less the RAW files that are stacked.
+    private(set) var gridEntries: [DirEntry] = []
+
+    private static let rawExtensions: Set<String> = ["dng", "cr2", "cr3", "nef", "arw", "orf", "raf", "rw2", "pef", "srw"]
+    private static let finishedExtensions: Set<String> = ["jpg", "jpeg", "heic"]
+
+    /// Pairs RAW files with the finished picture a camera wrote under the same name, whatever the
+    /// case of either: DSC_0118.NEF with DSC_0118.JPG. A RAW file with no such picture, and a
+    /// picture with no RAW file, are left as they are.
+    static func stacks(in entries: [DirEntry]) -> (away: Set<String>, behind: [String: [String]]) {
+        var finished: [String: String] = [:]
+        var raws: [(base: String, name: String)] = []
+        for entry in entries where entry.isPhoto && !entry.isFolder {
+            guard let dot = entry.name.lastIndex(of: "."), dot != entry.name.startIndex else { continue }
+            let kind = entry.name[entry.name.index(after: dot)...].lowercased()
+            let base = entry.name[..<dot].lowercased()
+            if finishedExtensions.contains(kind) {
+                // A JPEG before a HEIC of the same name, and otherwise the first met.
+                if finished[base] == nil || kind != "heic" && finished[base]!.lowercased().hasSuffix("heic") { finished[base] = entry.name }
+            } else if rawExtensions.contains(kind) {
+                raws.append((base, entry.name))
+            }
+        }
+        var away = Set<String>(), behind: [String: [String]] = [:]
+        for raw in raws {
+            guard let front = finished[raw.base] else { continue }
+            away.insert(raw.name)
+            behind[front, default: []].append(raw.name)
+        }
+        return (away, behind)
+    }
+
+    /// Works the stacks out again, as when the preference changes.
+    func restack() {
+        (stackedAway, stackBehind) = Self.stacksRawWithJpeg ? Self.stacks(in: all) : ([], [:])
+        apply()
+    }
+
     /// How to show this folder when the user has not said: a grid once at least half of eight
     /// or more files are photos, a list otherwise. Folders inside it do not count either way.
     var suggestedMode: FolderMode {
@@ -79,6 +128,8 @@ final class FolderModel {
             // Most re-reads find what is already shown: a hidden file was written, or the folder
             // was only being checked on the way back to it. Those must not disturb the views.
             let unchanged = known.map { found.total == knownTotal && Self.same($0, found.entries) } ?? false
+            // Worked out here, with the read, so that a large folder costs the main thread nothing.
+            let stacks = !unchanged && Self.stacksRawWithJpeg ? Self.stacks(in: found.entries) : ([], [:])
             DispatchQueue.main.async {
                 guard let self else { return }
                 self.scanning = false
@@ -88,6 +139,7 @@ final class FolderModel {
                     self.total = found.total
                     self.photoCount = found.photos
                     self.fileCount = found.entries.count - folders
+                    (self.stackedAway, self.stackBehind) = Self.stacksRawWithJpeg ? stacks : ([], [:])
                     self.testChanges += 1
                     self.apply()
                 }
@@ -145,6 +197,7 @@ final class FolderModel {
 
     private func apply(from source: [DirEntry]? = nil) {
         entries = query.isEmpty ? all : DirectoryScanner.filter(source ?? all, query: query)
+        gridEntries = stackedAway.isEmpty ? entries : entries.filter { !stackedAway.contains($0.name) }
         onChange?()
     }
 

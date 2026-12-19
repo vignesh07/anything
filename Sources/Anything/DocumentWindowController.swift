@@ -292,6 +292,7 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTo
     var testCanGoBack: Bool { !backStack.isEmpty }
     var testKeptCount: Int { kept.count }
     var testFolderModel: FolderModel? { folderModel }
+    func stackingChanged() { folderModel?.restack() }
     var testBackCount: Int { backStack.count }
     /// When the last step through photos was asked for, and when any location was last gone to.
     private(set) var testStepBegan = 0.0
@@ -742,7 +743,8 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTo
         var i = index + direction
         while i >= 0, i < model.entries.count {
             let entry = model.entries[i]
-            if entry.isPhoto, !entry.isFolder, !entry.isCloudOnly { return i }
+            // A RAW file stacked behind its JPEG is not a photo of its own to step to.
+            if entry.isPhoto, !entry.isFolder, !entry.isCloudOnly, !model.stackedAway.contains(entry.name) { return i }
             i += direction
         }
         return nil

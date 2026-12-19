@@ -200,7 +200,7 @@ final class PhotoGridView: RowsView, NSMenuItemValidation {
 
     private func reload() {
         let chosen = selectedNames, headName = head.flatMap { entries[safe: $0]?.name }
-        entries = model.entries
+        entries = model.gridEntries
         forgetTiles()
         names.removeAll(keepingCapacity: true)
         select(named: chosen, head: headName)
@@ -507,6 +507,7 @@ final class PhotoGridView: RowsView, NSMenuItemValidation {
                                    from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
                     }
                 }
+                if model.stackBehind[entry.name] != nil { drawStackBadge(in: square, context) }
                 guard showNames else { continue }
                 let laid = name(i)
                 // Nearer its own picture than the one beneath.
@@ -537,6 +538,8 @@ final class PhotoGridView: RowsView, NSMenuItemValidation {
         parts.append(query.isEmpty ? "\(grouped(total)) \(total == 1 ? "item" : "items")" : "\(grouped(entries.count)) of \(grouped(total)) match “\(query)”")
         if total > model.all.count { parts.append("showing the first \(grouped(model.all.count))") }
         if query.isEmpty, photos > 0 { parts.append("\(grouped(photos)) \(photos == 1 ? "photo" : "photos")") }
+        // Said, so that the count of what is shown and the count of what is there can both be right.
+        if !model.stackedAway.isEmpty { parts.append("\(grouped(model.stackedAway.count)) RAW stacked") }
         if !selected.isEmpty { parts.append("\(grouped(selected.count)) selected") }
         if loader.isPaused {
             parts.append("Thumbnails paused: the renderers that make them kept stopping. Show the folder again to retry.")
@@ -644,8 +647,31 @@ final class PhotoGridView: RowsView, NSMenuItemValidation {
         selectionChanged()
     }
 
+    /// Test support: open as if Option were held.
+    var testOpensRaw = false
+    private var badge: CTLine?
+
+    /// Marks a photo that has a RAW file behind it, in the corner of its tile.
+    private func drawStackBadge(in square: NSRect, _ context: CGContext) {
+        let line = badge ?? CTLineCreateWithAttributedString(NSAttributedString(string: "RAW", attributes: [
+            .font: NSFont.systemFont(ofSize: 8.5, weight: .bold), .foregroundColor: NSColor.white, .kern: 0.5,
+        ]))
+        badge = line
+        let width = CGFloat(CTLineGetTypographicBounds(line, nil, nil, nil))
+        let box = NSRect(x: snap(square.minX + 5), y: snap(square.minY + 5), width: ceil(width) + 9, height: 14)
+        NSColor.black.withAlphaComponent(0.55).setFill()
+        NSBezierPath(roundedRect: box, xRadius: 4, yRadius: 4).fill()
+        context.textPosition = CGPoint(x: box.minX + 4.5, y: box.minY + 10.5)
+        CTLineDraw(line, context)
+    }
+
     private func openSelected() {
-        let urls = selected.filter { $0 < entries.count }.prefix(20).map { model.url.appendingPathComponent(entries[$0].name) }
+        // With Option held, a stacked photo opens as the RAW file behind it.
+        let raw = NSEvent.modifierFlags.contains(.option) || testOpensRaw
+        let urls = selected.filter { $0 < entries.count }.prefix(20).map { index -> URL in
+            let name = entries[index].name
+            return model.url.appendingPathComponent(raw ? model.stackBehind[name]?.first ?? name : name)
+        }
         if selected.count == 1, let onOpen, let only = urls.first { return onOpen(only) }
         if !urls.isEmpty { (NSApp.delegate as? AppDelegate)?.open(Array(urls)) }
     }
