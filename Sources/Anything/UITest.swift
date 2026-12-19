@@ -1777,6 +1777,24 @@ enum UITest {
                         main { stepDoc.showPreview(nil) }
                         check("memory: and back to the picture", content(stepDoc, ImageContentView.self) != nil)
                     }
+                    // Zoomed in, a step keeps the zoom and the place: the same corner of the next photo.
+                    if let one = content(stepDoc, ImageContentView.self) {
+                        _ = wait { loader.testInFlight == 0 }
+                        main { stepDoc.window?.layoutIfNeeded(); one.testZoom(to: 4, x: 0.25, y: 0.7) }
+                        let was = main { one.testZoom }
+                        press(124, one)
+                        let now = main { (stepDoc.testContent as? ImageContentView)?.testZoom }
+                        check("zoom: a step keeps the zoom and the place in the frame",
+                              was.magnification == 4 && now.map { $0.magnification == 4 && abs($0.x - was.x) < 0.02 && abs($0.y - was.y) < 0.02 } == true, "was \(was) now \(String(describing: now))")
+                        main { (stepDoc.testContent as? ImageContentView)?.zoomFit(nil) }
+                        press(123, one)
+                        let fitted = main { () -> Bool in
+                            guard let view = stepDoc.testContent as? ImageContentView else { return false }
+                            stepDoc.window?.layoutIfNeeded()
+                            return view.testZoom.magnification <= 1.0001 && view.testZoom.magnification != 4
+                        }
+                        check("zoom: at fit, the next photo is fitted too", fitted)
+                    }
                     // A file kept in the cloud is passed over, and never handed to a renderer.
                     _ = wait { loader.testInFlight == 0 }
                     let away = shots120.appendingPathComponent(shot(3)), awayBefore = sent(away)

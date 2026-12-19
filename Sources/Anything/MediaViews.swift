@@ -112,11 +112,35 @@ final class ImageContentView: NSView {
         }
     }
 
+    /// Puts a point of the picture, in its own pixels, at the middle of what is visible, as nearly
+    /// as the picture's edges allow.
+    private func centre(on point: NSPoint) {
+        let clip = scroll.contentView
+        let seen = clip.bounds.size
+        let origin = NSPoint(x: min(max(0, point.x - seen.width / 2), max(0, pixels.width - seen.width)),
+                             y: min(max(0, point.y - seen.height / 2), max(0, pixels.height - seen.height)))
+        clip.scroll(to: origin)
+        scroll.reflectScrolledClipView(clip)
+    }
+
     func isShowing(_ file: ThumbnailLoader.File) -> Bool { photo == file }
 
     /// Turns to another photo at once, from the picture of it already in hand. Its file is not
     /// opened: `attach` gives this view the document when the controller has opened it.
     func turn(to file: ThumbnailLoader.File, neighbours around: [ThumbnailLoader.File], width: Int, height: Int, bytes: Int64) {
+        // Zoomed in, the next photo is shown at the same zoom and the same place in the frame:
+        // how one checks focus across a burst. At fit, it is fitted like any other.
+        let visible = scroll.documentVisibleRect
+        let held: (zoom: CGFloat, x: CGFloat, y: CGFloat)? = abs(scroll.magnification - min(fit, 1)) > 0.001 && pixels.width > 0 && pixels.height > 0
+            ? (scroll.magnification, visible.midX / pixels.width, visible.midY / pixels.height) : nil
+        defer {
+            if let held {
+                let zoom = min(max(held.zoom, scroll.minMagnification), scroll.maxMagnification)
+                scroll.magnification = zoom
+                centre(on: NSPoint(x: held.x * pixels.width, y: held.y * pixels.height))
+                viewChanged()
+            }
+        }
         turn += 1
         doc = 0
         photo = file
@@ -160,6 +184,15 @@ final class ImageContentView: NSView {
     }
 
     var testHasDocument: Bool { doc != 0 }
+    var testZoom: (magnification: CGFloat, x: CGFloat, y: CGFloat) {
+        let visible = scroll.documentVisibleRect
+        return (scroll.magnification, visible.midX / max(pixels.width, 1), visible.midY / max(pixels.height, 1))
+    }
+    func testZoom(to magnification: CGFloat, x: CGFloat, y: CGFloat) {
+        scroll.magnification = magnification
+        centre(on: NSPoint(x: x * pixels.width, y: y * pixels.height))
+        viewChanged()
+    }
 
     func setInfoShown(_ shown: Bool) {
         facts.isHidden = !shown
