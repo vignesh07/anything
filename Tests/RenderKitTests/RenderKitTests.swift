@@ -3,6 +3,7 @@ import CoreGraphics
 import CoreText
 import ImageIO
 import XCTest
+import VideoToolbox
 @testable import RenderKit
 import Shared
 
@@ -995,6 +996,12 @@ final class MediaTests: XCTestCase {
         }
         let d = try Document(fd: Darwin.open(url.path, O_RDONLY), name: "clip.mp4")
         XCTAssertEqual(d.info.kind, "media")
+        // A virtual Mac has no video decoding hardware, and on GitHub's the player never becomes
+        // ready: why is not understood, and video in a virtual machine is listed as untested.
+        // On a real Mac, which has the hardware, not loading the movie is a failure.
+        if !load(d), !VTIsHardwareDecodeSupported(kCMVideoCodecType_H264) {
+            throw XCTSkip("no hardware H.264 decoder here, as on a virtual Mac, and the movie did not load: playing video is not tested on this machine")
+        }
         XCTAssertTrue(load(d), "the movie was written, so not being able to load it is a failure of playing it")
         let player = try XCTUnwrap(d.media())
         XCTAssertEqual([player.width, player.height], [320, 240])

@@ -20,3 +20,4 @@ The first version meant for other people.
   bar, video thumbnails, automatic updates. Tested on macOS 26 on Apple silicon;
   the Intel build passes its tests under Rosetta but has not run on an Intel Mac,
   and macOS 13 to 15 are untested.
+  Video does not load on GitHub's virtual Macs, for a reason not yet understood; on a real Mac it does.
