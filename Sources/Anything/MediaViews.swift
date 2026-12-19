@@ -97,6 +97,14 @@ final class ImageContentView: NSView {
     /// camera's stored preview; where that is too small for the window, the file is developed.
     private var rawFile: URL?
     private var developAsked = 0
+    /// The size of the stored preview, once a request for more than it came back with only it.
+    private var previewEnds = 0
+    /// Whether what is on screen is the whole of the stored preview, from either source.
+    private var previewIsAllThereIs: Bool {
+        if previewEnds > 0, loaded >= previewEnds { return true }
+        guard let photo, askedTier > 0, shownEdge > 0, case .image(let made) = ThumbnailLoader.shared.state(.init(file: photo, tier: askedTier)), made.sharp else { return false }
+        return shownEdge * 100 < min(askedTier, Int(max(pixels.width, pixels.height))) * 97
+    }
     private var developFailed = false
     private(set) var testDeveloped = false
     private let status: (String) -> Void
@@ -212,6 +220,7 @@ final class ImageContentView: NSView {
         lateCheck?.cancel()
         fitted = false
         rawFile = nil
+        previewEnds = 0
         developAsked = 0
         developFailed = false
         testDeveloped = false
@@ -392,9 +401,10 @@ final class ImageContentView: NSView {
         let longest = max(pixels.width, pixels.height)
         let cap = min(Int(longest), Self.maxDecode)
         let needed = min(cap, Int(longest * m * (window?.backingScaleFactor ?? 2)))
-        if let rawFile, doc != 0, max(loaded, shownEdge) > 0 {
-            // The preview is up. It is all there is to ask of the document or the thumbnail
-            // renderers; anything sharper has to be developed.
+        if let rawFile, doc != 0, previewIsAllThereIs {
+            // The stored preview is up at its full size, which is all there is to ask of the
+            // document or the thumbnail renderers; anything sharper has to be developed. A
+            // preview that was only asked for small is asked for larger first, further down.
             let have = max(loaded, shownEdge)
             guard have * 100 < min(needed, Int(longest)) * 97, needed > developAsked, !developFailed else { return }
             let target = min(cap, max(needed * 3 / 2, 512)), asked = turn
@@ -429,6 +439,8 @@ final class ImageContentView: NSView {
         Renderer.shared.proxy.image(doc, maxPixel: target) { [weak self] data, w, h, bytesPerRow in
             DispatchQueue.main.async {
                 guard let self, self.turn == asked, let data, let image = makeImage(data, w, h, bytesPerRow) else { return }
+                // Smaller than was asked for, and smaller than the picture: that is as large as the stored preview gets.
+                if max(w, h) * 100 < min(target, Int(max(self.pixels.width, self.pixels.height))) * 97 { self.previewEnds = max(w, h) }
                 guard max(w, h) >= max(self.loaded, self.shownEdge) else { return }
                 self.loaded = max(w, h)
                 self.canvas.layer?.contentsGravity = .resize
