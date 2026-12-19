@@ -24,6 +24,8 @@ the renderer, and the app tells you so and carries on.
 | JSON                                   | Collapsible tree with typed colours; huge arrays load a page at a time |
 | Fonts (TTF, OTF, TTC, WOFF)            | A specimen sheet: name, alphabet, numerals and sample text |
 | Folders                                | A browser: folder tree on the left, the selected file on the right; type to filter; follows changes on disk |
+| Folders of photos                      | A grid of thumbnails, shown automatically (View ▸ Show Photo Folders as a Grid turns that off); Return opens a photo, ← → and Space step through the rest |
+| Camera RAW (CR2, CR3, NEF, ARW, RAF, RW2, ORF, PEF, SRW, DNG) | The camera's own preview at once; the sensor data is developed when the preview is too small for the window |
 | Property lists (binary and XML)        | The same collapsible tree as JSON |
 | ZIP, tar and ZIP containers (jar, apk, epub, ipa…) | Contents listing; double-click any item to open it in place, to any depth, with nothing extracted to disk |
 | Text, code, logs, JSON, CSV…           | Syntax highlighting for ~50 languages, line numbers, selection, copy, find |
@@ -107,6 +109,55 @@ A 120 Hz display allows 8.3 ms per frame.
 | Reading alone, standalone prototype | 77 ms |
 | `FileManager` with sizes and dates | 574 ms |
 | `FileManager` plus a localized kind per file | 2,790 ms |
+
+**Photos**
+
+Thumbnails are made in three sandboxed processes of their own, apart from the
+ones that hold open files, and come back as GPU surfaces. Each file is asked
+first for the preview it already carries, and decoded properly only for tiles
+that are on screen once scrolling stops. Measured inside the app, every process
+sandboxed, on generated 12-megapixel photos (60 JPEG, 40 HEIC, half carrying
+previews) hard-linked to 50,000 names, in a 1400 × 1000 window:
+
+| Photo browser | Time |
+| --- | --- |
+| Read and sort the folder of 50,000 photos | 35 ms |
+| First thumbnail on screen, thumbnail processes not yet started | 63 ms |
+| A picture on every tile of the first screen (49 tiles) | 572 ms |
+| One scroll step, pictures in hand | 1.3 ms average, 4.1 ms worst |
+| One scroll step at the smallest tile size (238 pictures on screen) | 2.3 ms average, 5.2 ms worst |
+| Open a photo from the grid | thumbnail up in 45 ms, full-window picture in 120 ms |
+| Step to the next photo, pausing on each | full-window picture 25 ms after the key, in the first frame drawn |
+| Step with the key held down | 35 photos a second, thumbnail first |
+
+| Thumbnails a second at 320 px, through the sandbox | Preview the file carries | Full decode |
+| --- | --- | --- |
+| JPEG, 12 MP | 14,000 | 376 |
+| HEIC, 12 MP | 1,393 | 42 |
+
+On real camera files (100 from a Nikon D3300: 60 NEF and 40 JPEG of 24 MP), with
+the decoder alone on ten threads and no sandbox in the way:
+
+| 100 real camera files, thumbnails at 320 px | Per second |
+| --- | --- |
+| Anything, stored previews: JPEG | 1,655 |
+| Anything, stored previews: NEF | 2,047 |
+| Anything, full decodes: JPEG / NEF | 144 / 309 |
+| `qlmanage -t` (Quick Look, which keeps a cache of its own) | 34 |
+| `sips -Z` (which also encodes and writes each result) | 2 |
+
+Camera RAW was checked against one real file from each of Canon (CR2 and CR3),
+Nikon, Sony, Fujifilm, Panasonic, Olympus, Pentax, Leica, Samsung and an iPhone
+DNG, both outside the sandbox and sealed in it. macOS cannot develop the Samsung
+NX1's sensor data; its stored preview is shown instead. The photo figures are
+from synthetic files except where it says real; half the generated HEICs carry
+no preview, which real iPhone photos do, so filling a screen is likely quicker
+in practice than the 572 ms above. The scroll figures include drawing and the
+flush to the window server but not its compositing. Nothing here has been
+measured head to head against another photo browser's interface, only against
+the two command-line tools above, so no claim is made about being the fastest
+one. After scrolling all 50,000 photos the app and its helpers hold about 505 MB,
+256 MB of it the thumbnail cache.
 
 Read these with care. Everything was cached, so this measures memory speed, not
 disk. From a cold cache the SSD is the limit: indexing the same 4.29 GB log
