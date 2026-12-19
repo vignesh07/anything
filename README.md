@@ -36,6 +36,7 @@ turns that off); otherwise it opens an empty window that lists your recent place
 which are also under File ▸ Open Recent. A file opened by itself can be given the
 sidebar of the folder it is in (View ▸ Show Sidebar); the app has to ask you for
 that folder once, because being handed a file does not let it see the file's neighbours.
+Drag the sidebar's edge to resize it.
 Each window keeps a history: Back ⌘[, Forward ⌘], Enclosing Folder ⌘↑.
 Any file can be switched to Text or Hex (⌘2, ⌘3). UTF-16 text and classic Mac
 line endings are converted for reading; Hex always shows the file's real bytes. Light and dark follow the

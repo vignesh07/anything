@@ -1000,6 +1000,62 @@ enum UITest {
             }
             shut(free)
 
+            // --- The sidebar is as wide as it is dragged, within limits, and the width is remembered
+            let widthChoice = UserDefaults.standard.object(forKey: "SidebarWidth")
+            UserDefaults.standard.removeObject(forKey: "SidebarWidth")
+            let wideDoc = open(loneDir)
+            size(wideDoc)
+            if content(wideDoc, FolderContentView.self) != nil {
+                let edge = main { wideDoc.testSidebarEdge }
+                /// Presses on the sidebar's edge, moves sideways and lets go, as a mouse would.
+                func drag(_ c: DocumentWindowController, by dx: CGFloat) {
+                    main {
+                        let handle = c.testSidebarEdge, at = NSPoint(x: handle.bounds.midX, y: handle.bounds.midY)
+                        handle.mouseDown(with: event(.leftMouseDown, handle, at: at))
+                        handle.mouseDragged(with: event(.leftMouseDragged, handle, at: NSPoint(x: at.x + dx / 2, y: at.y)))
+                        handle.mouseDragged(with: event(.leftMouseDragged, handle, at: NSPoint(x: at.x + dx, y: at.y)))
+                        handle.mouseUp(with: event(.leftMouseUp, handle, at: NSPoint(x: at.x + dx, y: at.y)))
+                        c.window?.layoutIfNeeded()
+                    }
+                }
+                func width(_ c: DocumentWindowController) -> CGFloat { main { c.window?.layoutIfNeeded(); return c.testSidebarWidth } }
+                check("sidebar width: 240 points until it is changed, with an edge to drag over the line",
+                      width(wideDoc) == 240 && main { !edge.isHidden && abs(edge.frame.midX - 240) < 1 && edge.frame.width >= 5 },
+                      "width=\(width(wideDoc)) edge=\(main { edge.frame })")
+                drag(wideDoc, by: 60)
+                check("sidebar width: dragging the edge moves it, and the file beside it takes the rest",
+                      width(wideDoc) == 300 && main { abs((wideDoc.testContent?.superview?.frame.minX ?? 0) - 300) < 1 && abs(edge.frame.midX - 300) < 1 },
+                      "width=\(width(wideDoc))")
+                check("sidebar width: remembered when the edge is let go", UserDefaults.standard.double(forKey: "SidebarWidth") == 300)
+                drag(wideDoc, by: -500)
+                check("sidebar width: no narrower than 160 points", width(wideDoc) == 160, "width=\(width(wideDoc))")
+                drag(wideDoc, by: 900)
+                check("sidebar width: no wider than 480 points", width(wideDoc) == 480, "width=\(width(wideDoc))")
+                size(wideDoc, 600, 500)
+                drag(wideDoc, by: -100)
+                drag(wideDoc, by: 400)
+                check("sidebar width: nor so wide in a small window that the file is squeezed out", width(wideDoc) == 320, "width=\(width(wideDoc))")
+                size(wideDoc, 480, 400)
+                check("sidebar width: a window made narrower takes the room from the sidebar, not all of it from the file",
+                      width(wideDoc) == 200 && UserDefaults.standard.double(forKey: "SidebarWidth") == 320, "width=\(width(wideDoc))")
+                size(wideDoc)
+                drag(wideDoc, by: 120)
+                drag(wideDoc, by: -20)
+                main { wideDoc.toggleSidebar(nil) }
+                check("sidebar width: hidden, the edge goes with it", width(wideDoc) == 0 && main { edge.isHidden })
+                main { wideDoc.toggleSidebar(nil) }
+                check("sidebar width: shown again at the width it was left", width(wideDoc) == 300 && main { !edge.isHidden }, "width=\(width(wideDoc))")
+                let other = open(placeDir)
+                size(other)
+                check("sidebar width: the next window's sidebar opens at that width",
+                      content(other, FolderContentView.self) != nil && width(other) == 300, "width=\(width(other))")
+                shut(other)
+            } else {
+                check("sidebar width: a folder to show", false)
+            }
+            shut(wideDoc)
+            if let widthChoice { UserDefaults.standard.set(widthChoice, forKey: "SidebarWidth") } else { UserDefaults.standard.removeObject(forKey: "SidebarWidth") }
+
             // --- Folder: lists contents, folders first
             let folder = tmp.appendingPathComponent("ui-folder")
             try? FileManager.default.removeItem(at: folder)

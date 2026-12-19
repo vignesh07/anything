@@ -39,7 +39,15 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTo
     private var sidebar: FolderSidebar?
     private let sidebarHost = NSView()
     private var sidebarWidth: NSLayoutConstraint?
-    private static let sidebarDefaultWidth: CGFloat = 240
+    private let sidebarEdge = SidebarEdge()
+    /// How narrow and how wide the sidebar may be dragged, and how much the file beside it always keeps.
+    private static let sidebarWidths: ClosedRange<CGFloat> = 160...480
+    private static let contentMinimum: CGFloat = 280
+    /// The width the user last dragged a sidebar to, in any window; 240 until they have.
+    private static var sidebarPreferredWidth: CGFloat {
+        let saved = CGFloat(UserDefaults.standard.double(forKey: "SidebarWidth"))
+        return saved > 0 ? min(max(saved, sidebarWidths.lowerBound), sidebarWidths.upperBound) : 240
+    }
     private var docID = 0
     private var info: DocInfo?
     private var mode = Mode.hex
@@ -142,6 +150,16 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTo
         sidebarWidth = width
         root.addSubview(container)
         root.addSubview(bar)
+        // Over the line between the two, and a little to either side of it, so there is something to catch.
+        sidebarEdge.translatesAutoresizingMaskIntoConstraints = false
+        sidebarEdge.isHidden = true
+        root.addSubview(sidebarEdge)
+        var widthAtGrab: CGFloat = 0
+        sidebarEdge.onGrab = { [weak self] in widthAtGrab = self?.sidebarWidth?.constant ?? 0 }
+        sidebarEdge.onDrag = { [weak self] moved in self?.setSidebar(width: widthAtGrab + moved, byUser: true) }
+        sidebarEdge.onRelease = { [weak self] in
+            if let width = self?.sidebarWidth?.constant, width > 0 { UserDefaults.standard.set(Double(width), forKey: "SidebarWidth") }
+        }
         bar.addSubview(divider)
         bar.addSubview(statusLabel)
         bar.addSubview(shield)
@@ -151,6 +169,10 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTo
             sidebarHost.leadingAnchor.constraint(equalTo: root.leadingAnchor),
             sidebarHost.bottomAnchor.constraint(equalTo: bar.topAnchor),
             width,
+            sidebarEdge.centerXAnchor.constraint(equalTo: sidebarHost.trailingAnchor),
+            sidebarEdge.widthAnchor.constraint(equalToConstant: 9),
+            sidebarEdge.topAnchor.constraint(equalTo: root.topAnchor),
+            sidebarEdge.bottomAnchor.constraint(equalTo: bar.topAnchor),
             container.leadingAnchor.constraint(equalTo: sidebarHost.trailingAnchor),
             container.trailingAnchor.constraint(equalTo: root.trailingAnchor),
             container.bottomAnchor.constraint(equalTo: bar.topAnchor),
@@ -250,6 +272,8 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTo
     var testContent: NSView? { content }
     var testDropTarget: DropView? { dropTarget }
     var testSidebar: FolderSidebar? { sidebar }
+    var testSidebarEdge: NSView { sidebarEdge }
+    var testSidebarWidth: CGFloat { sidebarHost.isHidden ? 0 : sidebarHost.frame.width }
     var testAfterSend: (() -> Void)?
     /// Stands in for the sandbox's answer to whether a folder can be read as things are.
     var testListable: ((URL) -> Bool)?
@@ -624,14 +648,26 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTo
         tree.autoresizingMask = [.width, .height]
         sidebarHost.addSubview(tree)
         sidebar = tree
-        sidebarHost.isHidden = false
-        sidebarWidth?.constant = Self.sidebarDefaultWidth
+        setSidebar(width: Self.sidebarPreferredWidth)
+    }
+
+    /// Zero hides the sidebar. Any other width is kept within what leaves the file beside it room to be read.
+    private func setSidebar(width: CGFloat, byUser: Bool = false) {
+        var width = width
+        if width > 0 || byUser {
+            let room = (window?.contentView?.bounds.width ?? .greatestFiniteMagnitude) - Self.contentMinimum
+            width = max(Self.sidebarWidths.lowerBound, min(width, Self.sidebarWidths.upperBound, room))
+        }
+        sidebarWidth?.constant = width
+        sidebarHost.isHidden = width == 0
+        sidebarEdge.isHidden = width == 0
     }
 
     private func detachSidebar() {
         sidebar?.removeFromSuperview()
         sidebar = nil
-        sidebarWidth?.constant = 0
+        setSidebar(width: 0)
+        sidebarHost.isHidden = false
     }
 
     /// Shows another file or folder in this window, releasing the one that was open.
@@ -752,8 +788,7 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTo
 
     @objc func toggleSidebar(_ sender: Any?) {
         guard sidebar != nil, let width = sidebarWidth else { return showEnclosingFolder() }
-        width.constant = width.constant > 0 ? 0 : Self.sidebarDefaultWidth
-        sidebarHost.isHidden = width.constant == 0
+        setSidebar(width: width.constant > 0 ? 0 : Self.sidebarPreferredWidth)
     }
 
     private func install(_ view: NSView) {
@@ -927,6 +962,11 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTo
 
     // MARK: Window and toolbar
 
+    /// A window made narrower takes the space from the sidebar before the file runs out of it.
+    func windowDidResize(_ notification: Notification) {
+        if let width = sidebarWidth?.constant, width > 0 { setSidebar(width: width) }
+    }
+
     func windowWillClose(_ notification: Notification) {
         generation += 1
         if docID != 0 { Renderer.shared.proxy.close(docID) }
@@ -964,4 +1004,24 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTo
 
 private final class UndroppableTextView: NSTextView {
     override var acceptableDragTypes: [NSPasteboard.PasteboardType] { [] }
+}
+
+/// The edge of the sidebar, which is dragged to make it wider or narrower.
+private final class SidebarEdge: NSView {
+    var onGrab: (() -> Void)?
+    /// How far the pointer has moved sideways since it was pressed.
+    var onDrag: ((CGFloat) -> Void)?
+    var onRelease: (() -> Void)?
+    private var grabbedAt: CGFloat = 0
+
+    override func resetCursorRects() { addCursorRect(bounds, cursor: .resizeLeftRight) }
+
+    override func mouseDown(with event: NSEvent) {
+        grabbedAt = event.locationInWindow.x
+        onGrab?()
+    }
+
+    override func mouseDragged(with event: NSEvent) { onDrag?(event.locationInWindow.x - grabbedAt) }
+
+    override func mouseUp(with event: NSEvent) { onRelease?() }
 }
