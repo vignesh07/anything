@@ -102,15 +102,44 @@ enum RecentPlaces {
     static func forget(_ path: String) {
         let places = all
         if places.contains(where: { $0.path == path }) { all = places.filter { $0.path != path } }
+        if roots.contains(where: { $0.path == path }) { roots = roots.filter { $0.path != path } }
     }
 
     /// Deletes every stored bookmark.
-    static func clear() { all = [] }
+    static func clear() {
+        all = []
+        roots = []
+    }
+
+    /// Folders the user has said the app may browse: their home folder, a disk. Kept apart from
+    /// the recent places, which push one another out, so that being allowed to browse lasts.
+    static var roots: [Place] {
+        get {
+            (UserDefaults.standard.array(forKey: key + "Roots") as? [[String: Any]] ?? []).compactMap {
+                guard let path = $0["path"] as? String, let bookmark = $0["bookmark"] as? Data else { return nil }
+                return Place(path: path, isFolder: true, bookmark: bookmark)
+            }
+        }
+        set {
+            let kept = newValue.prefix(12).map { ["path": $0.path, "bookmark": $0.bookmark] as [String: Any] }
+            if kept.isEmpty { UserDefaults.standard.removeObject(forKey: key + "Roots") } else { UserDefaults.standard.set(kept, forKey: key + "Roots") }
+        }
+    }
+
+    /// Remembers a folder the user has just allowed the app to browse, while it can be reached.
+    static func allow(_ folder: URL) {
+        let path = path(of: folder)
+        work.async {
+            guard let bookmark = try? folder.bookmarkData(options: [.withSecurityScope, .securityScopeAllowOnlyReadAccess],
+                                                         includingResourceValuesForKeys: nil, relativeTo: nil) else { return }
+            DispatchQueue.main.async { roots = [Place(path: path, isFolder: true, bookmark: bookmark)] + roots.filter { $0.path != path } }
+        }
+    }
 
     /// The folder among them that contains `folder`, or is it, so that its bookmark reaches it.
     static func covering(_ folder: URL) -> Place? {
         let path = path(of: folder)
-        return all.first { $0.isFolder && (path == $0.path || $0.path == "/" || path.hasPrefix($0.path + "/")) }
+        return (roots + all).first { $0.isFolder && (path == $0.path || $0.path == "/" || path.hasPrefix($0.path + "/")) }
     }
 
     /// Test seam: how long the system takes to answer, as it might for a disk that has stopped responding.

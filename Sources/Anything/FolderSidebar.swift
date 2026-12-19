@@ -3,7 +3,7 @@ import AppKit
 /// The folder tree beside a browsed folder. Like the folder listing, it reads
 /// only names; a file's contents are touched only when it is selected, and then
 /// by the renderer.
-final class FolderSidebar: NSView, NSOutlineViewDataSource, NSOutlineViewDelegate {
+final class FolderSidebar: NSView, NSOutlineViewDataSource, NSOutlineViewDelegate, NSMenuDelegate {
     final class Node {
         let url: URL
         let isFolder: Bool
@@ -82,6 +82,10 @@ final class FolderSidebar: NSView, NSOutlineViewDataSource, NSOutlineViewDelegat
         outline.indentationPerLevel = 14
         outline.dataSource = self
         outline.delegate = self
+        // A right-click on a row is about that row, whichever row is selected.
+        let menu = NSMenu()
+        menu.delegate = self
+        outline.menu = menu
         scroll.documentView = outline
         scroll.hasVerticalScroller = true
         scroll.autohidesScrollers = true
@@ -186,6 +190,34 @@ final class FolderSidebar: NSView, NSOutlineViewDataSource, NSOutlineViewDelegat
         cell.toolTip = heading == nil ? nil : node.url.path
         cell.imageView?.image = node.isFolder ? DirectoryScanner.folderOutlineIcon : node.isCloudOnly ? DirectoryScanner.cloudIcon : DirectoryScanner.fileIcon
         return cell
+    }
+
+    private var clicked: Node? {
+        let row = outline.clickedRow
+        guard row >= 0, let node = outline.item(atRow: row) as? Node, node !== heading else { return nil }
+        return node
+    }
+
+    func menuNeedsUpdate(_ menu: NSMenu) {
+        menu.removeAllItems()
+        guard clicked != nil else { return }
+        let apart = (NSApp.delegate as? AppDelegate)?.opensInTabs == false ? "Open in New Window" : "Open in New Tab"
+        for (title, action) in [("Open", #selector(openClicked)), (apart, #selector(openClickedApart)), ("", nil),
+                                ("Reveal in Finder", #selector(revealClicked)), ("Copy Path", #selector(copyClicked))] as [(String, Selector?)] {
+            guard let action else { menu.addItem(.separator()); continue }
+            menu.addItem(withTitle: title, action: action, keyEquivalent: "").target = self
+        }
+    }
+
+    @objc private func openClicked() { if let node = clicked { onSelect(node.url, node.isFolder) } }
+    @objc private func openClickedApart() { if let node = clicked { (NSApp.delegate as? AppDelegate)?.open([node.url]) } }
+    @objc private func revealClicked() { if let node = clicked { DocumentWindowController.reveal([node.url]) } }
+    @objc private func copyClicked() { if let node = clicked { DocumentWindowController.copyPaths([node.url]) } }
+
+    var testMenuTitles: [String] {
+        guard let menu = outline.menu else { return [] }
+        menuNeedsUpdate(menu)
+        return menu.items.map(\.title)
     }
 
     func outlineViewSelectionDidChange(_ notification: Notification) {

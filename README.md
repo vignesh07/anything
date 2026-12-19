@@ -253,6 +253,15 @@ The package enforces the split: the app target does not link `RenderKit`, the
 library that contains every parser. **Anything ▸ Verify Sandbox…** tests the
 restrictions live in both processes.
 
+You can browse your Mac from inside the app: Go ▸ Home, Desktop, Documents,
+Downloads or Computer, the Browse My Mac button in an empty window, or ⌘↑ past
+the top of a folder you opened. The app is sandboxed, so the first time it is
+taken somewhere it cannot yet read it asks, with the system's own panel already
+on that folder; one click allows that folder and everything in it, and it is not
+asked again. Allowing your home folder lets the app list and open anything in
+it. The renderers still get nothing but the one file handed to them. File ▸ Open
+Recent ▸ Clear Menu forgets everything that was allowed.
+
 A sandboxed app loses its access to a file or folder you chose when it quits. To
 come back to one, the app keeps a bookmark to each of the last ten places you
 opened: a token from macOS that gives this app, and no other, read-only access to
@@ -277,6 +286,9 @@ SVG switches between Ask Each Time, Always Allow and Never. The status bar alway
 names the sandbox handling the file on screen: "Sandboxed" or "Web sandbox".
 
 ## Build
+
+`scripts/install.sh` builds the app and puts it in /Applications, after which Finder offers it
+under Open With for any file or folder.
 
 Requires Xcode 15+ on Apple Silicon.
 

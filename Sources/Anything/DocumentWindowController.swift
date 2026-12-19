@@ -156,6 +156,7 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTo
         let width = sidebarHost.widthAnchor.constraint(equalToConstant: 0)
         sidebarWidth = width
         root.addSubview(container)
+        container.menu = makeContentMenu()
         root.addSubview(bar)
         // Over the line between the two, and a little to either side of it, so there is something to catch.
         sidebarEdge.translatesAutoresizingMaskIntoConstraints = false
@@ -356,17 +357,37 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTo
         return menu
     }
 
-    @objc func revealInFinder(_ sender: Any?) {
-        let urls = subjects
-        if !urls.isEmpty { testRevealed = urls; if !UITest.running { NSWorkspace.shared.activateFileViewerSelecting(urls) } }
+    static var testRevealedLast: [URL] = []
+
+    static func reveal(_ urls: [URL]) {
+        guard !urls.isEmpty else { return }
+        testRevealedLast = urls
+        if !UITest.running { NSWorkspace.shared.activateFileViewerSelecting(urls) }
     }
 
-    @objc func copyPath(_ sender: Any?) {
-        let urls = subjects
+    static func copyPaths(_ urls: [URL]) {
         guard !urls.isEmpty else { return }
         clipboard.clearContents()
         clipboard.setString(urls.map(\.path).joined(separator: "\n"), forType: .string)
     }
+
+    @objc func revealInFinder(_ sender: Any?) {
+        let urls = subjects
+        if !urls.isEmpty { testRevealed = urls }
+        Self.reveal(urls)
+    }
+
+    @objc func copyPath(_ sender: Any?) { Self.copyPaths(subjects) }
+
+    /// A right-click on a file that is open, anywhere a view has no menu of its own.
+    private func makeContentMenu() -> NSMenu {
+        let menu = NSMenu()
+        menu.addItem(withTitle: "Reveal in Finder", action: #selector(revealInFinder(_:)), keyEquivalent: "").target = self
+        menu.addItem(withTitle: "Copy Path", action: #selector(copyPath(_:)), keyEquivalent: "").target = self
+        return menu
+    }
+
+    var testContentMenuTitles: [String] { container.menu?.items.map(\.title) ?? [] }
 
     var testRevealed: [URL] = []
     func sortChanged() {
@@ -551,10 +572,13 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTo
         button.bezelStyle = .rounded
         button.controlSize = .large
         button.keyEquivalent = "\r"
+        let browse = NSButton(title: "Browse My Mac", target: NSApp.delegate, action: #selector(AppDelegate.goHome(_:)))
+        browse.bezelStyle = .rounded
+        browse.controlSize = .large
         install(MessageView(
             symbol: "square.and.arrow.down.on.square", title: "Drop anything here",
             detail: "Any file, any size. It is read in a sandbox that has no network and no access to your disk.",
-            buttons: [button]))
+            buttons: [button, browse]))
         window?.subtitle = ""
         statusLabel.stringValue = ""
         showTier(web: false)
@@ -799,6 +823,14 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTo
         sidebarHost.isHidden = false
     }
 
+    /// Makes a folder the one this window browses from, in place of the one it had: the tree on
+    /// the left starts again from it.
+    func reroot(at folder: URL, scope: ScopedAccess?) {
+        hold(scope)
+        detachSidebar()
+        go(to: Location(url: folder))
+    }
+
     /// Shows another file or folder in this window, releasing the one that was open.
     func navigate(to target: URL) { go(to: Location(url: target)) }
 
@@ -981,8 +1013,18 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTo
         return here != root && here.hasPrefix(root + "/") ? Location(url: url.deletingLastPathComponent()) : nil
     }
 
+    /// The folder above the one being browsed from, or above a file opened on its own: outside
+    /// what the tree on the left can reach, so going there starts the tree again from it.
+    private var parentBeyondRoot: URL? {
+        guard parentLocation == nil, !isStart, location.members.isEmpty else { return nil }
+        let above = url.deletingLastPathComponent()
+        return above.standardizedFileURL.path == url.standardizedFileURL.path ? nil : above
+    }
+
     @objc func goUp(_ sender: Any?) {
-        if let parent = parentLocation { go(to: parent) }
+        if let parent = parentLocation { return go(to: parent) }
+        // Past the top of what was opened: the folder above, asked for if the app may not read it yet.
+        if let above = parentBeyondRoot { (NSApp.delegate as? AppDelegate)?.browse(above, in: self) }
     }
 
     /// A single file was opened, so there is no sidebar: the app was given the file and not the
@@ -1196,7 +1238,7 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTo
         switch item.action {
         case #selector(goBack(_:)): return !backStack.isEmpty
         case #selector(goForward(_:)): return !forwardStack.isEmpty
-        case #selector(goUp(_:)): return parentLocation != nil
+        case #selector(goUp(_:)): return parentLocation != nil || parentBeyondRoot != nil
         case #selector(quickOpen(_:)):
             return quickRoot != nil
         case #selector(revealInFinder(_:)), #selector(copyPath(_:)):

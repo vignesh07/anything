@@ -1181,8 +1181,9 @@ enum UITest {
                     main { folderDoc.goForward(nil) }
                     check("browser: Forward returns to the file", content(folderDoc, TextRowsView.self) != nil && main { folderDoc.url.lastPathComponent } == "beta.txt")
                     main { folderDoc.goUp(nil) }
-                    check("browser: Up goes to the enclosing folder, and stops at the root",
-                          content(folderDoc, FolderContentView.self) != nil && main { folderDoc.goUp(nil); return folderDoc.url.lastPathComponent } == "ui-folder")
+                    // From the top of what was opened, Up goes on to the folder above: see the checks under "browse".
+                    check("browser: Up goes to the enclosing folder",
+                          content(folderDoc, FolderContentView.self) != nil && main { folderDoc.url.lastPathComponent } == "ui-folder")
                     // Arrowing through files: focus stays in the tree, and files passed over are released.
                     main {
                         tree.testFocus()
@@ -1897,6 +1898,58 @@ enum UITest {
                 shut(lone)
             }
 
+            // --- Browsing: to a folder anywhere, asked for once, and up past the folder that was opened
+            do {
+                let estate = tmp.appendingPathComponent("ui-estate")
+                try? FileManager.default.removeItem(at: estate)
+                try? FileManager.default.createDirectory(at: estate.appendingPathComponent("wing/room"), withIntermediateDirectories: true)
+                try? Data("x".utf8).write(to: estate.appendingPathComponent("wing/room/key.txt"))
+                try? Data("x".utf8).write(to: estate.appendingPathComponent("gate.txt"))
+                let app = main { NSApp.delegate as? AppDelegate }
+                main { RecentPlaces.clear() }
+                var asked: [String] = []
+                main {
+                    // As if the sandbox did not already let these be read, which here in the app's own folder it does.
+                    app?.testListable = { _ in false }
+                    app?.testAnswer = { panel in
+                        asked.append("\(panel.directoryURL?.lastPathComponent ?? "?") files:\(panel.canChooseFiles) folders:\(panel.canChooseDirectories)")
+                        return panel.directoryURL
+                    }
+                }
+                let before = main { DocumentWindowController.all.count }
+                main { app?.browse(estate.appendingPathComponent("wing")) }
+                check("browse: a folder the app may not read yet is asked for, with the panel already on it",
+                      wait { asked == ["wing files:false folders:true"] } && wait { DocumentWindowController.all.count == before + 1 && DocumentWindowController.all.last?.url.lastPathComponent == "wing" },
+                      "asked \(main { asked })")
+                check("browse: what was allowed is remembered apart from the recent places", wait { RecentPlaces.roots.map(\.name) == ["wing"] }, "roots \(main { RecentPlaces.roots.map(\.name) })")
+                let wingDoc = main { DocumentWindowController.all.last }
+                main { app?.browse(estate.appendingPathComponent("wing/room")) }
+                check("browse: a folder inside one already allowed is gone to without asking again",
+                      wait { DocumentWindowController.all.contains { $0.url.lastPathComponent == "room" } } && main { asked.count == 1 }, "asked \(main { asked })")
+                main { DocumentWindowController.all.filter { $0.url.lastPathComponent == "room" }.forEach { $0.window?.performClose(nil) } }
+                // Up, past the folder the window was opened on.
+                if let wingDoc, content(wingDoc, FolderContentView.self) != nil {
+                    let up = NSMenuItem(title: "Enclosing Folder", action: #selector(DocumentWindowController.goUp(_:)), keyEquivalent: "")
+                    check("browse: Enclosing Folder is offered at the top of what was opened", main { wingDoc.validateMenuItem(up) })
+                    main { wingDoc.goUp(nil) }
+                    check("browse: and goes to the folder above, in the same window, asking for it as it is not yet allowed",
+                          wait { wingDoc.url.lastPathComponent == "ui-estate" && (wingDoc.testContent as? FolderContentView)?.testNames == ["wing", "gate.txt"] } && main { asked.count == 2 },
+                          "at \(main { wingDoc.url.lastPathComponent }) asked \(main { asked })")
+                    check("browse: the tree on the left starts again from there", wait { wingDoc.testSidebar?.root.url.lastPathComponent == "ui-estate" && wingDoc.testSidebar?.testVisibleNames.contains("gate.txt") == true })
+                    main { wingDoc.goBack(nil) }
+                    check("browse: Back returns to where it came from", wait { wingDoc.url.lastPathComponent == "wing" })
+                    check("commands: a right-click on an open file's window offers its commands", main { wingDoc.testContentMenuTitles } == ["Reveal in Finder", "Copy Path"])
+                    shut(wingDoc)
+                }
+                main {
+                    app?.testListable = nil
+                    app?.testAnswer = nil
+                    RecentPlaces.clear()
+                }
+                check("browse: Clear Menu forgets what was allowed as well", main { RecentPlaces.roots.isEmpty })
+                check("browse: home is the user's, not the app's container", !AppDelegate.home.path.contains("/Library/Containers/") && AppDelegate.home.path.hasPrefix("/Users/"), AppDelegate.home.path)
+            }
+
             // --- Hidden files, and the commands about the file in hand
             do {
                 let nook = tmp.appendingPathComponent("ui-hidden")
@@ -2028,6 +2081,18 @@ enum UITest {
                     check("stack: the status bar says how many are stacked, beside the count of what is there",
                           wait { stackDoc.testStatus.contains("16 items") && stackDoc.testStatus.contains("5 RAW stacked") }, "status=\(main { stackDoc.testStatus })")
                     check("stack: the menu shows it on", main { stacker?.validateMenuItem(item) == true && item.state == .on })
+                    // A right-click, as the system delivers it: on a tile that is not selected it is about that tile.
+                    if let at = main({ grid.testNames.firstIndex(of: "only.jpg") }) {
+                        let offered = main { () -> [String] in
+                            guard let frame = grid.testFrame(ofItem: at), let window = grid.window else { return [] }
+                            let point = grid.convert(NSPoint(x: frame.midX, y: frame.midY), to: nil)
+                            guard let event = NSEvent.mouseEvent(with: .rightMouseDown, location: point, modifierFlags: [], timestamp: 0, windowNumber: window.windowNumber,
+                                                                 context: nil, eventNumber: 0, clickCount: 1, pressure: 1) else { return [] }
+                            return grid.menu(for: event)?.items.map(\.title) ?? []
+                        }
+                        check("commands: a right-click on a tile selects it and offers its commands",
+                              offered.first == "Open" && offered.suffix(2) == ["Reveal in Finder", "Copy Path"] && main { grid.testSelectedNames } == ["only.jpg"], "offered \(offered)")
+                    }
                     // Opening: the picture in front, or with Option the RAW file behind it.
                     if let at = main({ grid.testNames.firstIndex(of: "a.jpg") }) {
                         click(grid, at)

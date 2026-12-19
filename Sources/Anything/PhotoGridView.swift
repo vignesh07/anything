@@ -863,6 +863,13 @@ final class PhotoGridView: RowsView, NSMenuItemValidation, NSDraggingSource {
     }
 
     /// The pixel in the middle of the surface on an entry's tile, as blue, green, red, alpha.
+    /// Where an item's tile is in this view, if its row is on screen.
+    func testFrame(ofItem index: Int) -> NSRect? {
+        let row = Double(index / columns) - top
+        guard row > -1, CGFloat(row) * rowHeight < bounds.height else { return nil }
+        return box(column: index % columns, y: CGFloat(row) * rowHeight)
+    }
+
     func testPixel(_ name: String) -> [UInt8]? {
         guard let i = entries.firstIndex(where: { $0.name == name }), let tile = shown[i], !tile.layer.isHidden, tile.layer.contents != nil else { return nil }
         let surface = tile.surface

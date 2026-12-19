@@ -45,6 +45,68 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         DocumentWindowController.all.forEach { $0.sortChanged() }
     }
 
+    // MARK: Browsing the Mac
+
+    /// The user's own home folder. Inside the sandbox the system's idea of "home" is the app's container.
+    static var home: URL {
+        URL(fileURLWithPath: getpwuid(getuid()).flatMap { String(cString: $0.pointee.pw_dir) } ?? NSHomeDirectory(), isDirectory: true)
+    }
+
+    @objc func goHome(_ sender: Any?) { browse(Self.home) }
+    @objc func goDesktop(_ sender: Any?) { browse(Self.home.appendingPathComponent("Desktop", isDirectory: true)) }
+    @objc func goDocuments(_ sender: Any?) { browse(Self.home.appendingPathComponent("Documents", isDirectory: true)) }
+    @objc func goDownloads(_ sender: Any?) { browse(Self.home.appendingPathComponent("Downloads", isDirectory: true)) }
+    @objc func goComputer(_ sender: Any?) { browse(URL(fileURLWithPath: "/", isDirectory: true)) }
+
+    /// Test seams: whether a folder can be listed as things are, and what the panel that asks for one answers.
+    var testListable: ((URL) -> Bool)?
+    var testAnswer: ((NSOpenPanel) -> URL?)?
+
+    /// Goes to a folder anywhere on the Mac. The app is sandboxed and can list only what the user
+    /// has given it, so a folder it cannot yet read is asked for, once: the panel opens on it and
+    /// one click allows it. What is allowed is remembered, and reaches everything inside it, so
+    /// allowing the home folder is the last time the question is asked for anything in it.
+    /// `window` is the one to show it in, in place of what it has; otherwise as anything opened is shown.
+    func browse(_ folder: URL, in window: DocumentWindowController? = nil) {
+        let show: (URL, ScopedAccess?) -> Void = { [weak self] url, scope in
+            if let window { window.reroot(at: url, scope: scope) } else { self?.open([url], scope: scope) }
+        }
+        let listable = testListable ?? { folder in
+            guard let open = opendir(folder.path) else { return false }
+            closedir(open)
+            return true
+        }
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let readable = listable(folder)
+            DispatchQueue.main.async {
+                if readable { return show(folder, nil) }
+                guard let place = RecentPlaces.covering(folder) else { self?.askToBrowse(folder, then: show); return }
+                RecentPlaces.resolve(place) { scope in
+                    if let scope { show(folder, scope) } else { self?.askToBrowse(folder, then: show) }
+                }
+            }
+        }
+    }
+
+    private func askToBrowse(_ folder: URL, then show: @escaping (URL, ScopedAccess?) -> Void) {
+        let panel = NSOpenPanel()
+        panel.directoryURL = folder
+        panel.canChooseFiles = false
+        panel.canChooseDirectories = true
+        panel.allowsMultipleSelection = false
+        panel.prompt = "Allow"
+        panel.message = "Anything is sandboxed: choose a folder to let it browse that folder and everything in it. It is asked once."
+        let chosen: (URL?) -> Void = { url in
+            guard let url else { return }
+            RecentPlaces.allow(url)
+            // What was asked for, if what was allowed contains it; otherwise what was allowed.
+            let wanted = RecentPlaces.path(of: folder), given = RecentPlaces.path(of: url)
+            show(wanted == given || given == "/" || wanted.hasPrefix(given + "/") ? folder : url, nil)
+        }
+        if let testAnswer { return chosen(testAnswer(panel)) }
+        panel.begin { chosen($0 == .OK ? panel.url : nil) }
+    }
+
     /// Whether files the system hides are listed.
     @objc func toggleHidden(_ sender: Any?) {
         DirectoryScanner.showsHidden.toggle()
@@ -372,6 +434,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
             item("Back", #selector(DocumentWindowController.goBack(_:)), "["),
             item("Forward", #selector(DocumentWindowController.goForward(_:)), "]"),
             item("Enclosing Folder", #selector(DocumentWindowController.goUp(_:)), String(UnicodeScalar(NSUpArrowFunctionKey)!)),
+            .separator(),
+            { let i = item("Home", #selector(goHome(_:)), "h", [.command, .shift]); i.target = self; return i }(),
+            { let i = item("Desktop", #selector(goDesktop(_:)), "d", [.command, .shift]); i.target = self; return i }(),
+            { let i = item("Documents", #selector(goDocuments(_:)), "o", [.command, .shift]); i.target = self; return i }(),
+            { let i = item("Downloads", #selector(goDownloads(_:)), "l", [.command, .option]); i.target = self; return i }(),
+            { let i = item("Computer", #selector(goComputer(_:)), "c", [.command, .shift]); i.target = self; return i }(),
             .separator(),
             item("Go to File…", #selector(DocumentWindowController.quickOpen(_:)), "p"),
         ]))
