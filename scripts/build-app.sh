@@ -3,8 +3,16 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 CONFIG="${1:-release}"
-swift build -c "$CONFIG" --arch arm64
-BIN="$(swift build -c "$CONFIG" --arch arm64 --show-bin-path)"
+# UNIVERSAL=1 builds for Apple silicon and Intel together; otherwise for Apple silicon, which is quicker.
+# SIGN_IDENTITY names a certificate to sign with ("Developer ID Application: ..."); otherwise the
+# signature is ad hoc, which runs on this Mac and no other.
+ARCHS=(--arch arm64)
+[ "${UNIVERSAL:-0}" = 1 ] && ARCHS=(--arch arm64 --arch x86_64)
+SIGN="${SIGN_IDENTITY:--}"
+STAMP=()
+[ "$SIGN" != "-" ] && STAMP=(--timestamp)
+swift build -c "$CONFIG" "${ARCHS[@]}"
+BIN="$(swift build -c "$CONFIG" "${ARCHS[@]}" --show-bin-path)"
 APP="build/Anything.app"
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS"
@@ -22,7 +30,7 @@ for NAME in Renderer Renderer2 Renderer3 Thumbnailer Thumbnailer2 Thumbnailer3; 
     mkdir -p "$XPC/Contents/MacOS"
     cp "$BIN/AnythingRenderer" "$XPC/Contents/MacOS/AnythingRenderer"
     sed "s/app.anything.Anything.Renderer/$ID/" Support/Renderer-Info.plist > "$XPC/Contents/Info.plist"
-    codesign --force --sign - -o runtime --entitlements Support/Renderer.entitlements "$XPC"
+    codesign --force --sign "$SIGN" ${STAMP[@]+"${STAMP[@]}"} -o runtime --entitlements Support/Renderer.entitlements "$XPC"
 done
-codesign --force --sign - -o runtime --entitlements Support/App.entitlements "$APP"
+codesign --force --sign "$SIGN" ${STAMP[@]+"${STAMP[@]}"} -o runtime --entitlements Support/App.entitlements "$APP"
 echo "Built $APP"

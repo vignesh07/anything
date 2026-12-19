@@ -1,0 +1,21 @@
+name: Tests
+on:
+  push:
+    branches: [main]
+  pull_request:
+jobs:
+  unit:
+    # The library that parses files, on Apple silicon and as an Intel build.
+    # The app's own tests (--selftest, --uitest) need a logged-in session with a
+    # window server and the sandboxed helpers, and are run before each release by hand.
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Swift version
+        run: swift --version
+      - name: Unit tests
+        run: swift test
+      - name: Build the app bundle
+        run: ./scripts/build-app.sh
+      - name: Intel build
+        run: swift build -c release --arch x86_64
