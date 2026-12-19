@@ -206,6 +206,9 @@ final class FolderSidebar: NSView, NSOutlineViewDataSource, NSOutlineViewDelegat
         load(root)
     }
 
+    /// False for the list of recent places, which is not a folder with files under it.
+    var isTree: Bool { heading == nil }
+
     func reveal(_ url: URL) {
         var chain: [Node] = []
         var folder = root

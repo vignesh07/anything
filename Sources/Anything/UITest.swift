@@ -624,6 +624,12 @@ enum UITest {
                 let pairs = timed { _ = FolderModel.stacks(in: listed) }
                 print(String(format: "PERF  put %d files in another order: by date %.1f ms, by size %.1f ms, by kind %.1f ms; find RAW and JPEG pairs among them: %.1f ms",
                              listed.count, byDate, bySize, byKind, pairs))
+                let wide = TreeIndex(root: big)
+                let reading = timed { let fresh = TreeIndex(root: big); fresh.build() }
+                wide.build()
+                let rare = timed { _ = wide.matches("draft-99999") }, common = timed { _ = wide.matches("file") }, scattered = timed { _ = wide.matches("d1x9") }
+                print(String(format: "PERF  go to a file by name among %d: list them %.0f ms; then a search takes %.1f ms for a whole name, %.1f ms for a word in most names, %.1f ms for scattered letters",
+                             wide.count, reading, rare, common, scattered))
                 let bigDoc = open(big)
                 if let f = content(bigDoc, FolderContentView.self), wait(seconds: 20, { f.testNames.count == 100_000 }) {
                     for (label, steps) in [("typing \"draft-12\" one key at a time", ["d", "dr", "dra", "draf", "draft", "draft-", "draft-1", "draft-12"]),
@@ -1837,6 +1843,59 @@ enum UITest {
                 check("step: the folder opens as a grid", false)
             }
             shut(stepDoc)
+
+            // --- Going to a file anywhere under the folder, by a few letters of its name
+            do {
+                let project = tmp.appendingPathComponent("ui-tree")
+                try? FileManager.default.removeItem(at: project)
+                let made = ["src/DocumentWindowController.swift", "src/deep/a/b/notes.md", "docs/readme.md", "docs/window-notes.txt", "docs/Draft Window.txt", ".git/config", "top.txt"]
+                for path in made {
+                    let url = project.appendingPathComponent(path)
+                    try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+                    try? Data("x\n".utf8).write(to: url)
+                }
+                // A link back to the top would go round for ever if folders were not told apart.
+                try? FileManager.default.createSymbolicLink(at: project.appendingPathComponent("src/loop"), withDestinationURL: project)
+                let index = TreeIndex(root: project)
+                index.build()
+                let all = Set((0..<index.count).map(index.path))
+                check("go to: every file under the folder is listed once, hidden ones left out, and a link back to the top does not go round",
+                      all == Set(made.filter { !$0.hasPrefix(".") }), "listed \(all.sorted())")
+                func found(_ typed: String) -> [String] { index.matches(typed).map(index.path) }
+                check("go to: letters in order find a name they are scattered through", found("dwc").first == "src/DocumentWindowController.swift", "\(found("dwc"))")
+                check("go to: a name that begins with what was typed comes before one that only contains it",
+                      found("window").prefix(2) == ["docs/window-notes.txt", "docs/Draft Window.txt"] || found("window").first == "docs/window-notes.txt", "\(found("window"))")
+                check("go to: what was typed, found whole, comes before the same letters found apart; a name that is it, before a name that ends with it",
+                      Array(found("notes").prefix(2)) == ["src/deep/a/b/notes.md", "docs/window-notes.txt"], "\(found("notes"))")
+                check("go to: a folder's name finds the files in it", found("docs").prefix(3).allSatisfy { $0.hasPrefix("docs/") } && found("docs").count >= 3, "\(found("docs"))")
+                check("go to: case and spaces in what is typed do not matter", found("DRAFT win").first == "docs/Draft Window.txt" && found("zzzz").isEmpty && found("").isEmpty)
+
+                let treeDoc = open(project)
+                if content(treeDoc, FolderContentView.self) != nil {
+                    let item = NSMenuItem(title: "Go to File…", action: #selector(DocumentWindowController.quickOpen(_:)), keyEquivalent: "p")
+                    check("go to: offered while a folder is being browsed", main { treeDoc.validateMenuItem(item) })
+                    main { treeDoc.quickOpen(nil) }
+                    if let panel = main({ treeDoc.testQuick }) {
+                        check("go to: the folder is read in the background and its size reported", wait { panel.testNote.hasPrefix("6 files under ui-tree") }, "note=\(main { panel.testNote })")
+                        main { panel.testType("readme") }
+                        check("go to: typing lists what matches", wait { panel.testResults == ["docs/readme.md"] }, "results=\(main { panel.testResults })")
+                        main { panel.testChoose(row: 0) }
+                        check("go to: Return opens the file in the window, and the field goes away",
+                              wait { treeDoc.url.lastPathComponent == "readme.md" && treeDoc.testContent is MarkdownContentView } && main { !panel.isVisible },
+                              "at \(main { treeDoc.url.lastPathComponent })")
+                        check("go to: still offered with a file open, from the folder the sidebar is rooted at", main { treeDoc.validateMenuItem(item) })
+                    } else {
+                        check("go to: the field opens", false)
+                    }
+                }
+                shut(treeDoc)
+                let lone = open(file("ui-lone-go.txt", "alone\n"))
+                if content(lone, TextRowsView.self) != nil {
+                    let item = NSMenuItem(title: "Go to File…", action: #selector(DocumentWindowController.quickOpen(_:)), keyEquivalent: "p")
+                    check("go to: not offered for a file opened on its own, whose folder the app was never given", main { !lone.validateMenuItem(item) })
+                }
+                shut(lone)
+            }
 
             // --- Hidden files, and the commands about the file in hand
             do {

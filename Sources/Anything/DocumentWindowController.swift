@@ -306,6 +306,41 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTo
         return names.isEmpty || !showsFolder ? [url] : names.map { url.appendingPathComponent($0) }
     }
 
+    // MARK: Going to a file by name
+
+    private var tree: TreeIndex?
+    private var quick: QuickOpenPanel?
+
+    /// The folder whose files can be gone to by name: the one being browsed.
+    private var quickRoot: URL? {
+        if let sidebar, sidebar.isTree { return sidebar.root.url }
+        return showsFolder && !isStart ? url : nil
+    }
+
+    /// Opens the field for going to any file under the folder being browsed. The tree is read
+    /// again each time, in the background; what was read last time can be searched meanwhile.
+    @objc func quickOpen(_ sender: Any?) {
+        guard let root = quickRoot, let window else { return }
+        quick?.dismiss()
+        let known = tree?.root == root ? tree : nil
+        let panel = QuickOpenPanel(index: known ?? TreeIndex(root: root)) { [weak self] url in self?.navigate(to: url) }
+        quick = panel
+        let fresh = TreeIndex(root: root)
+        DispatchQueue.global(qos: .userInitiated).async { [weak self, weak panel] in
+            fresh.build()
+            DispatchQueue.main.async {
+                self?.tree = fresh
+                panel?.use(fresh)
+            }
+        }
+        let frame = window.frame
+        panel.setFrameOrigin(NSPoint(x: frame.midX - panel.frame.width / 2, y: frame.maxY - panel.frame.height - 90))
+        window.addChildWindow(panel, ordered: .above)
+        panel.makeKeyAndOrderFront(nil)
+    }
+
+    var testQuick: QuickOpenPanel? { quick }
+
     @objc func revealInFinder(_ sender: Any?) {
         let urls = subjects
         if !urls.isEmpty { testRevealed = urls; if !UITest.running { NSWorkspace.shared.activateFileViewerSelecting(urls) } }
@@ -1141,6 +1176,8 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTo
         case #selector(goBack(_:)): return !backStack.isEmpty
         case #selector(goForward(_:)): return !forwardStack.isEmpty
         case #selector(goUp(_:)): return parentLocation != nil
+        case #selector(quickOpen(_:)):
+            return quickRoot != nil
         case #selector(revealInFinder(_:)), #selector(copyPath(_:)):
             return !subjects.isEmpty
         case #selector(togglePhotoInfo(_:)):

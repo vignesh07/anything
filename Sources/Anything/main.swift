@@ -88,6 +88,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         if CommandLine.arguments.contains("--uitest") { return UITest.run() }
         if DocumentWindowController.all.isEmpty { showBrowser() }
         NSApp.activate(ignoringOtherApps: true)
+        // `-Go <letters>` on the command line opens the go-to-file field with them typed, to be looked at.
+        if let typed = UserDefaults.standard.volatileDomain(forName: UserDefaults.argumentDomain)["Go"] as? String {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
+                guard let front = DocumentWindowController.all.last else { return }
+                front.quickOpen(nil)
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { front.testQuick?.testType(typed) }
+            }
+        }
     }
 
     func application(_ application: NSApplication, open urls: [URL]) { open(urls) }
@@ -363,6 +371,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
             item("Back", #selector(DocumentWindowController.goBack(_:)), "["),
             item("Forward", #selector(DocumentWindowController.goForward(_:)), "]"),
             item("Enclosing Folder", #selector(DocumentWindowController.goUp(_:)), String(UnicodeScalar(NSUpArrowFunctionKey)!)),
+            .separator(),
+            item("Go to File…", #selector(DocumentWindowController.quickOpen(_:)), "p"),
         ]))
         let window = menu("Window", [
             item("Minimize", #selector(NSWindow.performMiniaturize(_:)), "m"),
