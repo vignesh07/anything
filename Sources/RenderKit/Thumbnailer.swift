@@ -62,7 +62,7 @@ public enum Thumbnailer {
                     guard let image = ImageSource.carriedPreview(source, edge: edge) else {
                         return ended(.noEmbedded, width, height)
                     }
-                    return finish(.embedded, image, edge, width, height)
+                    return finish(.embedded, ImageSource.withoutBars(image, width: width, height: height), edge, width, height)
                 }
                 if raw {
                     // The camera's own preview is used when it is large enough, so nothing is

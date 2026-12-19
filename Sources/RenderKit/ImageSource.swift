@@ -92,6 +92,48 @@ enum ImageSource {
         return developed(source, edge: edge) ?? preview
     }
 
+    /// A stored preview with the bars taken off. Cameras store a 160 x 120 thumbnail whatever shape
+    /// the sensor is, and fill what is left over with black; shown as it is, a 3:2 picture would
+    /// sit in a 4:3 frame until the real one arrived and then change shape. `width` and `height`
+    /// are the picture's own. Nothing is cut unless the part to cut really is black.
+    static func withoutBars(_ preview: CGImage, width: Int, height: Int) -> CGImage {
+        guard width > 0, height > 0, preview.width >= 16, preview.height >= 16 else { return preview }
+        let w = preview.width, h = preview.height
+        // The height this width would have at the picture's shape, and the other way about.
+        let fitH = Int((Double(w) * Double(height) / Double(width)).rounded())
+        let fitW = Int((Double(h) * Double(width) / Double(height)).rounded())
+        let keep: CGRect, bars: [CGRect]
+        if h - fitH >= 4 {
+            let top = (h - fitH) / 2
+            keep = CGRect(x: 0, y: top, width: w, height: fitH)
+            bars = [CGRect(x: 0, y: 0, width: w, height: top - 1), CGRect(x: 0, y: top + fitH + 1, width: w, height: h - top - fitH - 1)]
+        } else if w - fitW >= 4 {
+            let left = (w - fitW) / 2
+            keep = CGRect(x: left, y: 0, width: fitW, height: h)
+            bars = [CGRect(x: 0, y: 0, width: left - 1, height: h), CGRect(x: left + fitW + 1, y: 0, width: w - left - fitW - 1, height: h)]
+        } else {
+            return preview
+        }
+        for bar in bars where bar.width >= 1 && bar.height >= 1 {
+            guard let strip = preview.cropping(to: bar), isBlack(strip) else { return preview }
+        }
+        return preview.cropping(to: keep) ?? preview
+    }
+
+    /// Whether every part of a small image is close to black. JPEG leaves a little noise in black.
+    private static func isBlack(_ image: CGImage) -> Bool {
+        let side = 16
+        var pixels = [UInt8](repeating: 255, count: side * side)
+        let drawn = pixels.withUnsafeMutableBytes { buffer -> Bool in
+            guard let ctx = CGContext(data: buffer.baseAddress, width: side, height: side, bitsPerComponent: 8, bytesPerRow: side,
+                                      space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.none.rawValue) else { return false }
+            ctx.interpolationQuality = .low
+            ctx.draw(image, in: CGRect(x: 0, y: 0, width: side, height: side))
+            return true
+        }
+        return drawn && pixels.allSatisfy { $0 < 28 }
+    }
+
     /// The RAW type to try for bytes ImageIO took for TIFF, or nil if they look like an ordinary
     /// TIFF. `readable` says whether ImageIO found a picture in them as TIFF.
     ///

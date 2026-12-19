@@ -1491,7 +1491,8 @@ final class ThumbnailTests: XCTestCase {
     }
 
     /// Real camera files are tens of megabytes each and not ours to redistribute, so they are not
-    /// in the repository. With ANYTHING_RAW_SAMPLES naming a folder of them, every one is checked.
+    /// in the repository. With ANYTHING_RAW_SAMPLES naming a folder of them, every one is checked;
+    /// JPEGs from a camera may sit beside them.
     func testRealCameraFiles() throws {
         guard let path = ProcessInfo.processInfo.environment["ANYTHING_RAW_SAMPLES"] else {
             throw XCTSkip("set ANYTHING_RAW_SAMPLES to a folder of camera RAW files")
@@ -1503,7 +1504,14 @@ final class ThumbnailTests: XCTestCase {
             // No name is given: the bytes alone must be enough, as they are for a thumbnail.
             let preview = Thumbnailer.make(fd: Darwin.open(url.path, O_RDONLY), maxPixel: 320, embeddedOnly: true)
             XCTAssertEqual(preview.status, .embedded, name)
-            XCTAssertEqual(preview.surface.map { max($0.width, $0.height) }, 320, "\(name): the stub at the front of the file is not the preview")
+            let camera = !["jpg", "jpeg", "heic"].contains((name as NSString).pathExtension.lowercased())
+            if camera {
+                XCTAssertEqual(preview.surface.map { max($0.width, $0.height) }, 320, "\(name): the stub at the front of the file is not the preview")
+            }
+            if let s = preview.surface, preview.width > 0 {
+                let shape = Double(s.width) / Double(s.height), real = Double(preview.width) / Double(preview.height)
+                XCTAssertEqual(shape, real, accuracy: real * 0.03, "\(name): the preview has the picture's shape, with no bars")
+            }
             let sharp = Thumbnailer.make(fd: Darwin.open(url.path, O_RDONLY), maxPixel: 1024, embeddedOnly: false)
             XCTAssertEqual(sharp.status, .decoded, name)
             for made in [preview, sharp] {
@@ -1512,11 +1520,50 @@ final class ThumbnailTests: XCTestCase {
             XCTAssertGreaterThan(sharp.surface.map { max($0.width, $0.height) } ?? 0, 600, name)
             let doc = try Document(file: try MappedFile(fd: Darwin.open(url.path, O_RDONLY)), name: "")
             XCTAssertEqual(doc.info.kind, "image", name)
-            XCTAssertEqual(doc.info.typeName, "Camera RAW image", name)
+            if camera { XCTAssertEqual(doc.info.typeName, "Camera RAW image", name) }
             XCTAssertGreaterThan(max(doc.info.pixelWidth ?? 0, doc.info.pixelHeight ?? 0), 600, name)
             let shown = try XCTUnwrap(doc.image(maxPixel: 2048), name)
             XCTAssertGreaterThan(max(shown.width, shown.height), 600, name)
         }
+    }
+
+    /// A camera's thumbnail: `inner` of red in the middle of a frame filled with `fill`.
+    func framed(_ w: Int, _ h: Int, inner: CGRect, fill: CGFloat) throws -> CGImage {
+        let ctx = try XCTUnwrap(CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: 0,
+                                          space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue))
+        ctx.setFillColor(CGColor(srgbRed: fill, green: fill, blue: fill, alpha: 1))
+        ctx.fill(CGRect(x: 0, y: 0, width: w, height: h))
+        ctx.setFillColor(CGColor(srgbRed: 1, green: 0, blue: 0, alpha: 1))
+        ctx.fill(inner)
+        return try XCTUnwrap(ctx.makeImage())
+    }
+
+    func testBarsAreCutFromStoredPreviewsOnlyWhenBlack() throws {
+        func size(_ image: CGImage) -> [Int] { [image.width, image.height] }
+        // 3:2 in a 4:3 frame, as nearly every camera stores it.
+        let letterboxed = try framed(160, 120, inner: CGRect(x: 0, y: 7, width: 160, height: 106), fill: 0)
+        let cut = ImageSource.withoutBars(letterboxed, width: 6000, height: 4000)
+        XCTAssertEqual(size(cut), [160, 107])
+        let s = try XCTUnwrap(Raster.surface(cut))
+        XCTAssertTrue(isRed(pixel(s, 80, 1)) && isRed(pixel(s, 80, 105)), "no black row is left")
+        // Portrait, bars at the sides.
+        let pillarboxed = try framed(120, 160, inner: CGRect(x: 7, y: 0, width: 106, height: 160), fill: 0)
+        XCTAssertEqual(size(ImageSource.withoutBars(pillarboxed, width: 4000, height: 6000)), [107, 160])
+        // JPEG leaves black a little grey.
+        let noisy = try framed(160, 120, inner: CGRect(x: 0, y: 7, width: 160, height: 106), fill: 0.06)
+        XCTAssertEqual(size(ImageSource.withoutBars(noisy, width: 6000, height: 4000)), [160, 107])
+        // A preview of another shape that is all picture is a crop, not a frame, and is left alone.
+        let cropped = try framed(160, 120, inner: CGRect(x: 0, y: 0, width: 160, height: 120), fill: 0)
+        XCTAssertEqual(size(ImageSource.withoutBars(cropped, width: 6000, height: 4000)), [160, 120])
+        let white = try framed(160, 120, inner: CGRect(x: 0, y: 7, width: 160, height: 106), fill: 1)
+        XCTAssertEqual(size(ImageSource.withoutBars(white, width: 6000, height: 4000)), [160, 120])
+        let oneBar = try framed(160, 120, inner: CGRect(x: 0, y: 0, width: 160, height: 113), fill: 0)
+        XCTAssertEqual(size(ImageSource.withoutBars(oneBar, width: 6000, height: 4000)), [160, 120], "black on one side only is part of the picture")
+        // The same shape, or no known shape: nothing to do.
+        let same = try framed(160, 120, inner: CGRect(x: 0, y: 0, width: 160, height: 120), fill: 0)
+        XCTAssertEqual(size(ImageSource.withoutBars(same, width: 4000, height: 3000)), [160, 120])
+        XCTAssertEqual(size(ImageSource.withoutBars(letterboxed, width: 0, height: 0)), [160, 120])
+        XCTAssertEqual(size(ImageSource.withoutBars(letterboxed, width: 6000, height: 1)), [160, 120], "a sliver is not cut down to")
     }
 
     func testOnlyCameraFormatsAreDecoded() {
