@@ -110,6 +110,9 @@ final class TextRowsView: RowsView, Findable, NSMenuItemValidation {
         }
     }
 
+    override func accessibleText(row: Int) -> String? { row < rowCount ? self.row(row)?.text : nil }
+    override var accessibleName: String { "Text" }
+
     private func row(_ r: Int) -> (text: String, line: Int)? {
         let c = r / Self.chunkRows, i = r % Self.chunkRows
         if let chunk = chunks[c], i < chunk.rows.count { return (chunk.rows[i], chunk.lines[i]) }

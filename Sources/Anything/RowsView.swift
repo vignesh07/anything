@@ -58,6 +58,72 @@ class RowsView: NSView {
 
     var visibleRows: Int { max(1, Int((bounds.height - topInset) / rowHeight)) }
 
+    // MARK: Accessibility
+
+    // These views draw their own rows, so nothing is said of them unless they say it. To
+    // VoiceOver each is a text area holding the rows on screen, one line to a row: it can be read
+    // through, a line at a time, and scrolled like any other. What is off screen is not offered:
+    // a file can run to a hundred million rows.
+
+    /// What a row reads as. Nil for a row whose contents have not arrived.
+    func accessibleText(row: Int) -> String? { nil }
+    /// What kind of thing this is, said once when it is reached.
+    var accessibleName: String { "Contents" }
+
+    private var accessibleRows: Range<Int> {
+        let first = max(0, Int(top))
+        return first..<max(first, min(rowCount, first + visibleRows + 1))
+    }
+
+    private var accessibleLines: [String] { accessibleRows.map { accessibleText(row: $0) ?? "" } }
+
+    /// Where each line starts in the text they make joined by newlines, counted as NSString counts.
+    private func lineStarts(_ lines: [String]) -> [Int] {
+        var starts: [Int] = [], at = 0
+        for line in lines {
+            starts.append(at)
+            at += (line as NSString).length + 1
+        }
+        return starts
+    }
+
+    override func isAccessibilityElement() -> Bool { true }
+    override func accessibilityRole() -> NSAccessibility.Role? { .textArea }
+    override func accessibilityRoleDescription() -> String? { accessibleName.lowercased() }
+    override func accessibilityLabel() -> String? { accessibleName }
+    override func accessibilityValue() -> Any? { accessibleLines.joined(separator: "\n") }
+    override func accessibilityNumberOfCharacters() -> Int { (accessibleLines.joined(separator: "\n") as NSString).length }
+    override func accessibilityVisibleCharacterRange() -> NSRange { NSRange(location: 0, length: accessibilityNumberOfCharacters()) }
+    override func accessibilitySelectedText() -> String? { "" }
+    override func accessibilitySelectedTextRange() -> NSRange { NSRange(location: 0, length: 0) }
+    override func accessibilityInsertionPointLineNumber() -> Int { 0 }
+
+    override func accessibilityString(for range: NSRange) -> String? {
+        let text = accessibleLines.joined(separator: "\n") as NSString
+        guard range.location >= 0, range.length >= 0, range.location + range.length <= text.length else { return nil }
+        return text.substring(with: range)
+    }
+
+    override func accessibilityLine(for index: Int) -> Int {
+        let starts = lineStarts(accessibleLines)
+        return max(0, (starts.lastIndex { $0 <= index }) ?? 0)
+    }
+
+    override func accessibilityRange(forLine line: Int) -> NSRange {
+        let lines = accessibleLines, starts = lineStarts(lines)
+        guard lines.indices.contains(line) else { return NSRange(location: 0, length: 0) }
+        return NSRange(location: starts[line], length: (lines[line] as NSString).length)
+    }
+
+    override func accessibilityFrame(for range: NSRange) -> NSRect {
+        // The row the range begins in, across the whole view: enough for the cursor to follow the reading.
+        let line = accessibilityLine(for: range.location)
+        let local = NSRect(x: 0, y: topInset + (CGFloat(accessibleRows.lowerBound + line) - CGFloat(top)) * rowHeight, width: bounds.width, height: rowHeight)
+        return window?.convertToScreen(convert(local, to: nil)) ?? .zero
+    }
+
+    var testAccessibleValue: String { accessibilityValue() as? String ?? "" }
+
     /// The furthest the list scrolls. Text stops two rows past its end, which shows that it has
     /// ended; rows that are much taller than a line choose their own stop.
     var maxTop: Double {

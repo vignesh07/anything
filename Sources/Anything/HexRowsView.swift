@@ -30,6 +30,13 @@ final class HexRowsView: RowsView, Findable {
 
     required init?(coder: NSCoder) { fatalError() }
 
+    /// A row as it would be read aloud: where it is in the file, then its bytes.
+    override func accessibleText(row: Int) -> String? {
+        guard let data = bytes(row: row) else { return nil }
+        return String(format: "%08x: ", row * 16) + data.map { String(format: "%02x", $0) }.joined(separator: " ")
+    }
+    override var accessibleName: String { "Bytes" }
+
     private func bytes(row r: Int) -> Data? {
         let offset = r * 16
         let c = offset / Self.chunkBytes, i = offset % Self.chunkBytes

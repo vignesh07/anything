@@ -1902,6 +1902,54 @@ enum UITest {
                 shut(lone)
             }
 
+            // --- VoiceOver: the views that draw themselves say what is in them
+            do {
+                let spoken = open(file("ui-spoken.txt", (1...400).map { "spoken line \($0)" }.joined(separator: "\n") + "\n"))
+                if let text = content(spoken, TextRowsView.self) {
+                    check("voiceover: text is offered as a text area holding the lines on screen",
+                          wait { text.testAccessibleValue.hasPrefix("spoken line 1\nspoken line 2\n") } && main { text.accessibilityRole() == .textArea && text.isAccessibilityElement() },
+                          main { String(text.testAccessibleValue.prefix(60)) })
+                    check("voiceover: a line can be asked for by number, and found again from a place in it", main {
+                        let third = text.accessibilityRange(forLine: 2)
+                        return text.accessibilityString(for: third) == "spoken line 3" && text.accessibilityLine(for: third.location + 4) == 2
+                    })
+                    check("voiceover: only what is on screen is offered, however long the file", main { !text.testAccessibleValue.contains("spoken line 300") })
+                    main { spoken.showHex(nil) }
+                    if let hex = content(spoken, HexRowsView.self) {
+                        check("voiceover: bytes are read as where they are and what they are",
+                              wait { hex.testAccessibleValue.hasPrefix("00000000: 73 70 6f 6b 65 6e") }, main { String(hex.testAccessibleValue.prefix(40)) })
+                    }
+                }
+                shut(spoken)
+                let table = open(file("ui-spoken.csv", "name,age\nAda,36\nGrace,45\n"))
+                if let grid = content(table, TableContentView.self) {
+                    check("voiceover: a table is read a row at a time, cell by cell",
+                          wait { grid.testRows?.testAccessibleValue.contains("Ada, 36") == true }, main { grid.testRows?.testAccessibleValue ?? "none" })
+                }
+                shut(table)
+                let seenDir = tmp.appendingPathComponent("ui-seen")
+                try? FileManager.default.removeItem(at: seenDir)
+                try? FileManager.default.createDirectory(at: seenDir, withIntermediateDirectories: true)
+                for k in 1...9 { _ = makePhoto(seenDir.appendingPathComponent("shot \(k).jpg"), width: 640, height: 480, bgr: color(k + 140)) }
+                let seen = open(seenDir)
+                if let grid = content(seen, PhotoGridView.self), wait({ grid.testNames.count == 9 }) {
+                    main { seen.window?.layoutIfNeeded() }
+                    check("voiceover: a grid is a list of its tiles, each named and said to be a photo",
+                          main { grid.accessibilityRole() == .list && grid.testAccessibleTiles.first == "shot 1.jpg, photo" && grid.testAccessibleTiles.count == 9 },
+                          "\(main { grid.testAccessibleTiles.prefix(3) })")
+                    let pressed = main { () -> Bool in
+                        guard let tile = (grid.accessibilityChildren() as? [NSAccessibilityElement])?.dropFirst(2).first else { return false }
+                        return tile.accessibilityPerformPress()
+                    }
+                    check("voiceover: pressing a tile opens it", pressed && wait { seen.url.lastPathComponent == "shot 3.jpg" && seen.testContent is ImageContentView })
+                    if let picture = content(seen, ImageContentView.self) {
+                        check("voiceover: a picture says what it is and how large", main { picture.accessibilityRole() == .image && picture.accessibilityLabel() == "Picture, 640 by 480 pixels" },
+                              main { picture.accessibilityLabel() ?? "none" })
+                    }
+                }
+                shut(seen)
+            }
+
             // --- Browsing: to a folder anywhere, asked for once, and up past the folder that was opened
             do {
                 let estate = tmp.appendingPathComponent("ui-estate")

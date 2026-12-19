@@ -156,6 +156,14 @@ final class ImageContentView: NSView {
         NotificationCenter.default.addObserver(
             self, selector: #selector(viewChanged), name: NSView.boundsDidChangeNotification, object: scroll.contentView)
         if Self.showsInfo { loadFacts() }
+        setAccessibilityElement(true)
+        setAccessibilityRole(.image)
+        describe()
+    }
+
+    /// What the picture is, for someone who cannot see it: there is nothing to read in it but its size.
+    private func describe() {
+        setAccessibilityLabel("Picture, \(Int(pixels.width)) by \(Int(pixels.height)) pixels" + (rawFile == nil ? "" : ", camera RAW"))
     }
 
     /// Asked for once, and only when the panel is to be seen. The picture never waits for it.
@@ -231,6 +239,7 @@ final class ImageContentView: NSView {
         testFirstAt = nil
         testSharpAt = nil
         canvas.frame = NSRect(origin: .zero, size: pixels)
+        describe()
         needsLayout = true
         // Laid out now, which puts the picture up now: the old photo is replaced within this turn of the run loop.
         layoutSubtreeIfNeeded()

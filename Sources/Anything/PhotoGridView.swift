@@ -863,6 +863,55 @@ final class PhotoGridView: RowsView, NSMenuItemValidation, NSDraggingSource {
     }
 
     /// The pixel in the middle of the surface on an entry's tile, as blue, green, red, alpha.
+    // MARK: Accessibility
+
+    /// One tile, as VoiceOver meets it: its name, what it is, and a way to open it.
+    private final class TileElement: NSAccessibilityElement {
+        var press: (() -> Void)?
+        override func accessibilityPerformPress() -> Bool {
+            press?()
+            return press != nil
+        }
+    }
+
+    // A grid is a list of its tiles, not a page of text. Only the tiles on screen are offered.
+    override func isAccessibilityElement() -> Bool { true }
+    override func accessibilityRole() -> NSAccessibility.Role? { .list }
+    override func accessibilityRoleDescription() -> String? { "grid of files" }
+    override func accessibilityLabel() -> String? { "\(model.url.lastPathComponent), \(entries.count) \(entries.count == 1 ? "item" : "items")" }
+    override func accessibilityValue() -> Any? { nil }
+
+    override func accessibilityChildren() -> [Any]? {
+        guard let window, columns > 0 else { return [] }
+        let first = max(0, Int(top)) * columns, last = min(entries.count, (Int(top) + visibleRows + 1) * columns)
+        guard first < last else { return [] }
+        return (first..<last).compactMap { index -> NSAccessibilityElement? in
+            guard let frame = testFrame(ofItem: index) else { return nil }
+            let entry = entries[index]
+            let kind = entry.isFolder ? "folder" : entry.isCloudOnly ? "file in the cloud, not downloaded" : entry.isPhoto ? "photo" : "file"
+            let stacked = model.stackBehind[entry.name] != nil ? ", with a RAW file behind it" : ""
+            let tile = TileElement()
+            tile.setAccessibilityRole(.image)
+            tile.setAccessibilityLabel("\(entry.name), \(kind)\(stacked)")
+            tile.setAccessibilityFrame(window.convertToScreen(convert(frame, to: nil)))
+            tile.setAccessibilityParent(self)
+            tile.setAccessibilitySelected(selected.contains(index))
+            tile.press = { [weak self] in
+                guard let self, index < self.entries.count else { return }
+                self.selected = IndexSet(integer: index)
+                self.selectionChanged()
+                self.openSelected()
+            }
+            return tile
+        }
+    }
+
+    override func accessibilitySelectedChildren() -> [Any]? {
+        (accessibilityChildren() as? [NSAccessibilityElement])?.filter { $0.isAccessibilitySelected() }
+    }
+
+    var testAccessibleTiles: [String] { (accessibilityChildren() as? [NSAccessibilityElement])?.compactMap { $0.accessibilityLabel() } ?? [] }
+
     /// Where an item's tile is in this view, if its row is on screen.
     func testFrame(ofItem index: Int) -> NSRect? {
         let row = Double(index / columns) - top

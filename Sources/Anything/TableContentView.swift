@@ -117,6 +117,10 @@ final class GridRows: RowsView, NSMenuItemValidation {
 
     // MARK: Data
 
+    /// A row read across, cell by cell.
+    override func accessibleText(row: Int) -> String? { record(row)?.joined(separator: ", ") }
+    override var accessibleName: String { "Table" }
+
     private func record(_ i: Int) -> [String]? {
         let c = i / Self.chunkRows, k = i % Self.chunkRows
         if let chunk = chunks[c], k < chunk.count { return chunk[k] }
@@ -454,6 +458,7 @@ final class TableContentView: NSView, Findable {
     private let doc: Int
     private let status: (String) -> Void
     private let grid: GridRows
+    var testRows: GridRows? { grid }
     private let sheets = NSPopUpButton()
     private let bar = NSView()
     private var info: TableInfo?

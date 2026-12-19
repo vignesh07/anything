@@ -96,6 +96,28 @@ final class PDFContentView: NSView, Findable, NSMenuItemValidation {
 
     private var fit: CGFloat { bounds.width > 0 ? bounds.width / canvas.frame.width : 1 }
 
+    // MARK: Accessibility
+
+    // The pages are pictures. What can be read of them is their text, which the renderer gives a
+    // page at a time: VoiceOver is given the text of the page in the middle of the view.
+    override func isAccessibilityElement() -> Bool { true }
+    override func accessibilityRole() -> NSAccessibility.Role? { .textArea }
+    override func accessibilityRoleDescription() -> String? { "PDF page" }
+    override func accessibilityLabel() -> String? { "Page \(currentPage + 1) of \(frames.count)" }
+
+    override func accessibilityValue() -> Any? {
+        let page = currentPage
+        if let text = texts[page] { return text.string }
+        // Asked for now, and there the next time it is read.
+        loadText(page) { [weak self] in
+            guard let self else { return }
+            NSAccessibility.post(element: self, notification: .valueChanged)
+        }
+        return ""
+    }
+
+    var testAccessible: (label: String, value: String) { (accessibilityLabel() ?? "", accessibilityValue() as? String ?? "") }
+
     private var currentPage: Int {
         let mid = scroll.documentVisibleRect.midY
         return frames.firstIndex { $0.maxY >= mid } ?? max(frames.count - 1, 0)
