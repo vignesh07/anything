@@ -1,8 +1,7 @@
 import AppKit
 import Shared
 
-final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
-    private var welcome: NSWindow?
+final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, NSMenuDelegate {
 
     /// "system" follows macOS; "light" and "dark" pin the whole app.
     private var appearanceChoice: String {
@@ -37,6 +36,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
             item.state = item.representedObject as? String == appearanceChoice ? .on : .off
         }
         if item.action == #selector(toggleOpenInTabs(_:)) { item.state = opensInTabs ? .on : .off }
+        if item.action == #selector(toggleReopen(_:)) { item.state = reopensLastLocation ? .on : .off }
+        if item.action == #selector(clearRecent(_:)) { return !RecentPlaces.all.isEmpty }
         if item.action == #selector(togglePhotoGrid(_:)) { item.state = FolderModel.opensPhotoFoldersAsGrid ? .on : .off }
         if item.action == #selector(chooseWebRendering(_:)) {
             item.state = item.representedObject as? String == WebRendering.current.rawValue ? .on : .off
@@ -49,7 +50,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         applyAppearance()
         if CommandLine.arguments.contains("--selftest") { return SelfTest.run() }
         if CommandLine.arguments.contains("--uitest") { return UITest.run() }
-        if DocumentWindowController.all.isEmpty { showWelcome() }
+        if DocumentWindowController.all.isEmpty { showBrowser() }
         NSApp.activate(ignoringOtherApps: true)
     }
 
@@ -64,17 +65,38 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
 
     @objc func toggleOpenInTabs(_ sender: Any?) { UserDefaults.standard.set(!opensInTabs, forKey: "OpenInTabs") }
 
-    func open(_ urls: [URL]) {
+    /// Whether launching with nothing to open goes back to the place last opened.
+    private var reopensLastLocation: Bool {
+        UserDefaults.standard.object(forKey: "ReopenLastLocation") == nil || UserDefaults.standard.bool(forKey: "ReopenLastLocation")
+    }
+
+    @objc func toggleReopen(_ sender: Any?) { UserDefaults.standard.set(!reopensLastLocation, forKey: "ReopenLastLocation") }
+
+    /// `scope` is the access a bookmark gave back, when that is how the place is being reached.
+    /// It goes to the window that shows the place.
+    func open(_ urls: [URL], scope: ScopedAccess? = nil) {
         for url in urls {
-            if let existing = DocumentWindowController.all.first(where: { $0.url == url }) {
+            // Remembered while the app has access to it, which for a place the user chose lasts until the app quits.
+            RecentPlaces.note(url, holding: scope)
+            // The system's own list, which is what the Dock shows.
+            if !UITest.running { NSDocumentController.shared.noteNewRecentDocumentURL(url) }
+            if let existing = DocumentWindowController.all.first(where: { !$0.isStart && $0.url == url }) {
                 // Already open: bring its tab forward rather than opening it twice.
                 existing.window?.makeKeyAndOrderFront(nil)
                 continue
             }
             // The window that should receive the new tab, found before the new one exists.
-            let host = (NSApp.keyWindow?.windowController as? DocumentWindowController)?.window
-                ?? DocumentWindowController.all.last?.window
+            let front = NSApp.keyWindow?.windowController as? DocumentWindowController ?? DocumentWindowController.all.last
+            if let front, front.isStart {
+                // A window with nothing in it is where the first thing opened goes.
+                front.hold(scope)
+                front.navigate(to: url)
+                front.window?.makeKeyAndOrderFront(nil)
+                continue
+            }
+            let host = front?.window
             let controller = DocumentWindowController(url: url)
+            controller.hold(scope)
             if opensInTabs, let host, let window = controller.window {
                 host.addTabbedWindow(window, ordered: .above)
                 window.makeKeyAndOrderFront(nil)
@@ -85,12 +107,43 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
                 controller.showWindow(nil)
                 if !opensInTabs { controller.window?.tabbingMode = .automatic }
             }
-            NSDocumentController.shared.noteNewRecentDocumentURL(url)
         }
-        if !DocumentWindowController.all.isEmpty {
-            welcome?.orderOut(nil)
-            welcome = nil
+    }
+
+    /// Opens a place from the list of recent ones. Its bookmark is turned back into access first,
+    /// away from the main thread; a place that has gone is dropped from the list instead.
+    func open(_ place: RecentPlaces.Place) {
+        RecentPlaces.resolve(place) { [weak self] scope in
+            guard let scope else { return NSSound.beep() }
+            self?.open([scope.url], scope: scope)
         }
+    }
+
+    @objc func openRecent(_ sender: NSMenuItem) {
+        if let place = RecentPlaces.all.first(where: { $0.path == sender.representedObject as? String }) { open(place) }
+    }
+
+    /// Clearing the menu deletes the bookmarks behind it: the app can no longer return to any of those places.
+    @objc func clearRecent(_ sender: Any?) {
+        RecentPlaces.clear()
+        if !UITest.running { NSDocumentController.shared.clearRecentDocuments(nil) }
+    }
+
+    /// The Open Recent menu is filled each time it is about to be shown.
+    func menuNeedsUpdate(_ menu: NSMenu) {
+        menu.removeAllItems()
+        for place in RecentPlaces.all {
+            let item = NSMenuItem(title: place.name, action: #selector(openRecent(_:)), keyEquivalent: "")
+            item.target = self
+            item.representedObject = place.path
+            item.toolTip = place.path
+            item.image = place.isFolder ? DirectoryScanner.folderOutlineIcon : DirectoryScanner.fileIcon
+            menu.addItem(item)
+        }
+        if menu.numberOfItems > 0 { menu.addItem(.separator()) }
+        let clear = NSMenuItem(title: "Clear Menu", action: #selector(clearRecent(_:)), keyEquivalent: "")
+        clear.target = self
+        menu.addItem(clear)
     }
 
     @objc func openDocument(_ sender: Any?) {
@@ -103,30 +156,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         }
     }
 
-    private func showWelcome() {
-        let window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 560, height: 380),
-            styleMask: [.titled, .closable, .fullSizeContentView], backing: .buffered, defer: false)
-        window.titlebarAppearsTransparent = true
-        window.titleVisibility = .hidden
-        window.isMovableByWindowBackground = true
-        window.isReleasedWhenClosed = false
-        let button = NSButton(title: "Open…", target: self, action: #selector(openDocument(_:)))
-        button.bezelStyle = .rounded
-        button.controlSize = .large
-        button.keyEquivalent = "\r"
-        let drop = DropView(frame: window.contentLayoutRect)
-        let message = MessageView(
-            symbol: "square.and.arrow.down.on.square", title: "Drop anything here",
-            detail: "Any file, any size. It is read in a sandbox that has no network and no access to your disk.",
-            buttons: [button])
-        message.frame = drop.bounds
-        message.autoresizingMask = [.width, .height]
-        drop.addSubview(message)
-        window.contentView = drop
-        window.center()
-        window.makeKeyAndOrderFront(nil)
-        welcome = window
+    /// Launched with nothing to open: a full window with nothing in it, which then goes back to
+    /// the place last opened if the user wants that and the place can still be reached. The
+    /// window never waits for that. macOS's own window restoration stays off; this is all there is.
+    func showBrowser(patience: TimeInterval = 3) {
+        let browser = DocumentWindowController(url: nil)
+        browser.showWindow(nil)
+        if reopensLastLocation, let last = RecentPlaces.all.first { browser.reopen(last, patience: patience) }
     }
 
     /// Runs live checks in both processes and shows what each can and cannot reach.
@@ -146,11 +182,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
             \(line("Network access", renderer?["network"]))
             \(line("Reading your home folder", renderer?["readHome"]))
             \(line("Writing to disk", renderer?["writeDisk"]))
+            \(line("Returning to places you opened", renderer?["bookmarks"]))
 
             App — draws the window, never parses files:
             \(app["network"] == true ? "•  allowed" : "✓ blocked")   Network access (needed by the HTML engine and updates)
             \(line("Reading your home folder", app["readHome"]))
             \(line("Writing to disk", app["writeDisk"]))
+            \(app["bookmarks"] == true ? "•  allowed" : "✓ blocked")   Returning to places you opened, to read them (Open Recent)
 
             These were tested just now, not read from a setting.
             """
@@ -204,7 +242,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
             item("Open…", #selector(openDocument(_:)), "o"),
             item("Open in New Tab…", #selector(openDocument(_:)), "t"),
             {
+                let recent = menu("Open Recent", [])
+                recent.title = "Open Recent"
+                recent.submenu?.delegate = self
+                return recent
+            }(),
+            .separator(),
+            {
                 let i = item("Open Files in Tabs", #selector(toggleOpenInTabs(_:)))
+                i.target = self
+                return i
+            }(),
+            {
+                let i = item("Reopen Last Location at Launch", #selector(toggleReopen(_:)))
                 i.target = self
                 return i
             }(),

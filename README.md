@@ -30,7 +30,10 @@ the renderer, and the app tells you so and carries on.
 | Everything else                        | Identified by content, shown as hex               |
 
 Drop a file or folder anywhere on a window to open it. Files open as tabs of one
-window (File ▸ Open Files in Tabs turns that off).
+window (File ▸ Open Files in Tabs turns that off). Launched by itself, the app goes
+back to the file or folder you last opened (File ▸ Reopen Last Location at Launch
+turns that off); otherwise it opens an empty window that lists your recent places,
+which are also under File ▸ Open Recent.
 Each window keeps a history: Back ⌘[, Forward ⌘], Enclosing Folder ⌘↑.
 Any file can be switched to Text or Hex (⌘2, ⌘3). UTF-16 text and classic Mac
 line endings are converted for reading; Hex always shows the file's real bytes. Light and dark follow the
@@ -134,6 +137,14 @@ The package enforces the split: the app target does not link `RenderKit`, the
 library that contains every parser. **Anything ▸ Verify Sandbox…** tests the
 restrictions live in both processes.
 
+A sandboxed app loses its access to a file or folder you chose when it quits. To
+come back to one, the app keeps a bookmark to each of the last ten places you
+opened: a token from macOS that gives this app, and no other, read-only access to
+that one place again. The renderers cannot use them. A bookmark names a place and
+holds nothing of what is in it; returning to a folder lists it and opens none of
+its files, and a file kept in the cloud is still not downloaded until you ask.
+File ▸ Open Recent ▸ Clear Menu deletes them all.
+
 HTML and SVG are the one exception to "the renderer parses everything": they are
 parsed by WebKit's own sandboxed web-content process. WebKit refuses to run in
 an app that cannot make outgoing connections, so the app process has that one
@@ -160,6 +171,7 @@ swift test                      # parser and renderer tests
 build/Anything.app/Contents/MacOS/Anything --selftest   # end-to-end, inside the real sandboxes
 build/Anything.app/Contents/MacOS/Anything --uitest     # drives the real views with synthetic clicks, drags and keys
 ./scripts/test-html-isolation.sh   # hostile HTML must make zero network requests
+./scripts/test-reopen.sh           # quits and relaunches: a place outside the sandbox is returned to
 ```
 
 ## Not yet

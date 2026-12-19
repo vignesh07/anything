@@ -60,19 +60,36 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTo
         labels: ["Preview", "Text", "Hex"], trackingMode: .selectOne, target: nil, action: nil)
     private let search = NSSearchToolbarItem(itemIdentifier: DocumentWindowController.searchItem)
 
-    init(url: URL) {
-        location = Location(url: url)
+    /// Where a window with nothing open is: nowhere on disk.
+    enum Start {
+        static let url = URL(fileURLWithPath: "/dev/null")
+        static let title = "Anything"
+    }
+
+    var isStart: Bool { location.url == Start.url }
+    private var name: String { isStart ? Start.title : location.name }
+
+    /// Access to places reached through a bookmark, held for as long as the window is open.
+    private var access: [ScopedAccess] = []
+
+    func hold(_ scope: ScopedAccess?) {
+        if let scope { access.append(scope) }
+    }
+
+    /// With no address, the window opens with nothing in it: see `showStart`.
+    init(url: URL?) {
+        location = Location(url: url ?? Start.url)
         let window = NSWindow(
             contentRect: NSRect(x: 0, y: 0, width: 980, height: 720),
             styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: true)
         super.init(window: window)
         window.delegate = self
-        window.title = url.lastPathComponent
+        window.title = name
         window.representedURL = url
         window.minSize = NSSize(width: 480, height: 320)
         window.tabbingIdentifier = "document"
         window.tabbingMode = .preferred
-        window.tab.title = url.lastPathComponent
+        window.tab.title = name
         window.isRestorable = false
         window.toolbarStyle = .unified
         window.center()
@@ -154,6 +171,8 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTo
 
         NotificationCenter.default.addObserver(
             self, selector: #selector(rendererReset), name: Renderer.didReset, object: nil)
+        NotificationCenter.default.addObserver(
+            self, selector: #selector(placesChanged), name: RecentPlaces.didChange, object: nil)
         Self.all.append(self)
         load()
     }
@@ -270,13 +289,14 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTo
     }
 
     private func dump() {
-        var lines = ["launch to first content: \(firstContent.map { String(format: "%.0f ms", $0 * 1000) } ?? "never")","file: \(url.lastPathComponent)", "type: \(window?.subtitle ?? "")",
+        var lines = ["launch to first content: \(firstContent.map { String(format: "%.0f ms", $0 * 1000) } ?? "never")","file: \(name)", "type: \(window?.subtitle ?? "")",
                      "view: \(content.map { String(describing: type(of: $0)) } ?? "none")",
                      "status: \(statusLabel.stringValue)", "badge: \(shield.title)"]
         if let rich = content as? MarkdownContentView { lines.append("text: " + rich.testString.prefix(600).replacingOccurrences(of: "\n", with: " ⏎ ")) }
         if let json = content as? JSONContentView { lines.append("rows: \(json.testRowCount)") }
         if let media = content as? MediaContentView { lines.append("media: \(media.testState)") }
         if let list = content as? FolderContentView { lines.append("rows: \(list.testNames.count)") }
+        if let sidebar, !sidebarHost.isHidden { lines.append("sidebar: \(sidebar.testVisibleNames.joined(separator: ", "))") }
         if let grid = content as? PhotoGridView {
             lines.append("grid: \(grid.testSummary)")
             // A picture as well: whether a grid looks right cannot be read from a line of text.
@@ -292,11 +312,11 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTo
                     grid.testDrawTiles()
                     NSGraphicsContext.restoreGraphicsState()
                 }
-                let file = FileManager.default.temporaryDirectory.appendingPathComponent("dump-\(url.lastPathComponent).png")
+                let file = FileManager.default.temporaryDirectory.appendingPathComponent("dump-\(name).png")
                 try? picture.representation(using: .png, properties: [:])?.write(to: file)
             }
         }
-        let out = FileManager.default.temporaryDirectory.appendingPathComponent("dump-\(url.lastPathComponent).txt")
+        let out = FileManager.default.temporaryDirectory.appendingPathComponent("dump-\(name).txt")
         try? lines.joined(separator: "\n").write(to: out, atomically: true, encoding: .utf8)
     }
 
@@ -334,6 +354,7 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTo
         generation += 1
         let gen = generation
         docID = 0
+        if isStart { return showStart() }
         // Already open from a moment ago: show it again without touching the disk.
         if let i = kept.firstIndex(where: { $0.location == location }) {
             let hit = kept.remove(at: i)
@@ -373,6 +394,45 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTo
         }
     }
 
+    /// A window with nothing open: the invitation to open something, beside the places opened lately.
+    private func showStart() {
+        let button = NSButton(title: "Open…", target: NSApp.delegate, action: #selector(AppDelegate.openDocument(_:)))
+        button.bezelStyle = .rounded
+        button.controlSize = .large
+        button.keyEquivalent = "\r"
+        install(MessageView(
+            symbol: "square.and.arrow.down.on.square", title: "Drop anything here",
+            detail: "Any file, any size. It is read in a sandbox that has no network and no access to your disk.",
+            buttons: [button]))
+        window?.subtitle = ""
+        statusLabel.stringValue = ""
+        showTier(web: false)
+        disableModes()
+        placesChanged()
+        scheduleDump()
+    }
+
+    /// The list of recent places is the sidebar of a window with nothing open, and of no other.
+    @objc private func placesChanged() {
+        guard isStart else { return }
+        let hidden = sidebar != nil && sidebarHost.isHidden
+        detachSidebar()
+        attach(FolderSidebar(places: RecentPlaces.all) { place in (NSApp.delegate as? AppDelegate)?.open(place) })
+        if hidden { toggleSidebar(nil) }
+    }
+
+    /// At launch: goes back to the place the user last opened, if it can be reached before the
+    /// window has been put to another use. A folder comes back as a list of names whatever it
+    /// holds. Thumbnails would mean opening files, and this time nobody asked for them.
+    func reopen(_ place: RecentPlaces.Place, patience: TimeInterval = 3) {
+        RecentPlaces.resolve(place, patience: patience) { [weak self] scope in
+            guard let self, self.isStart, let scope else { return }
+            self.hold(scope)
+            self.folderChoice[scope.url.path] = .list
+            self.navigate(to: scope.url)
+        }
+    }
+
     /// The folder most recently listed in this window. It outlives its view while a file from
     /// that folder is on screen, so going back shows the listing at once, as it was left.
     private var folderModel: FolderModel?
@@ -389,7 +449,7 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTo
         // processes apart from the ones holding open files; a file kept in the cloud is never
         // opened unasked either way.
         // The first folder opened becomes the root of a browser: tree on the left, selection on the right.
-        if sidebar == nil { attachSidebar(root: url) }
+        if sidebar == nil { attach(FolderSidebar(root: url) { [weak self] target, _ in self?.navigate(to: target) }) }
         window?.subtitle = "Folder"
         showTier(web: false)
         // Until the folder has been read there is nothing to switch between. The control keeps
@@ -555,13 +615,19 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTo
         hook?()
     }
 
-    private func attachSidebar(root: URL) {
-        let tree = FolderSidebar(root: root) { [weak self] target, _ in self?.navigate(to: target) }
+    private func attach(_ tree: FolderSidebar) {
         tree.frame = sidebarHost.bounds
         tree.autoresizingMask = [.width, .height]
         sidebarHost.addSubview(tree)
         sidebar = tree
+        sidebarHost.isHidden = false
         sidebarWidth?.constant = Self.sidebarDefaultWidth
+    }
+
+    private func detachSidebar() {
+        sidebar?.removeFromSuperview()
+        sidebar = nil
+        sidebarWidth?.constant = 0
     }
 
     /// Shows another file or folder in this window, releasing the one that was open.
@@ -569,7 +635,11 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTo
 
     func go(to target: Location, recording: Bool = true) {
         guard target != location else { return }
-        if recording {
+        if isStart {
+            // Nothing was open, so there is nothing to go back to, and the list of recent places
+            // goes with it: what is opened brings a sidebar of its own, or none.
+            detachSidebar()
+        } else if recording {
             backStack.append(location)
             if backStack.count > 200 { backStack.removeFirst() }
             forwardStack = []
@@ -616,7 +686,7 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTo
     /// folder while that is still inside the folder being browsed.
     private var parentLocation: Location? {
         if !location.members.isEmpty { return Location(url: url, members: Array(location.members.dropLast())) }
-        guard let root = sidebar?.root.url.standardizedFileURL.path else { return nil }
+        guard !isStart, let root = sidebar?.root.url.standardizedFileURL.path else { return nil }
         let here = url.standardizedFileURL.path
         return here != root && here.hasPrefix(root + "/") ? Location(url: url.deletingLastPathComponent()) : nil
     }
@@ -807,6 +877,7 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTo
         kept.forEach { Renderer.shared.proxy.close($0.id) }
         kept = []
         folderModel = nil
+        access = []
         NotificationCenter.default.removeObserver(self)
         Self.all.removeAll { $0 === self }
     }

@@ -104,6 +104,8 @@ enum UITest {
     static func run() {
         running = true
         clipboard = NSPasteboard.withUniqueName()
+        // The places the user opened are theirs. What is opened here is remembered under another name, and forgotten at the end.
+        RecentPlaces.key = "UITestRecentPlaces"
         // Nobody is looking at these windows, and they may not even be on a screen. Left alone,
         // macOS would decide the app is idle and slow it and its renderers down part of the way through.
         let awake = ProcessInfo.processInfo.beginActivity(options: [.userInitiated, .latencyCritical], reason: "Driving the views under test")
@@ -731,6 +733,191 @@ enum UITest {
                 check("drop: a window to drop on", false)
             }
             shut(dropHost)
+
+            // --- Recent places: bookmarks made, stored, resolved and given back, for real and inside the sandbox
+            let delegate = main { NSApp.delegate as? AppDelegate }
+            func places() -> [String] { main { RecentPlaces.all.map(\.name) } }
+            func place(_ name: String) -> RecentPlaces.Place? { main { RecentPlaces.all.first { $0.name == name } } }
+            /// Turns a stored bookmark back into access and waits for the answer.
+            func resolved(_ place: RecentPlaces.Place) -> ScopedAccess? {
+                var scope: ScopedAccess?, answered = false
+                main { RecentPlaces.resolve(place) { scope = $0; answered = true } }
+                _ = wait { answered }
+                return scope
+            }
+            /// What launching with nothing to open does, and the window it makes.
+            func launch() -> DocumentWindowController? {
+                main {
+                    delegate?.showBrowser()
+                    return DocumentWindowController.all.last
+                }
+            }
+            main { RecentPlaces.clear() }
+            let scopesBefore = ScopedAccess.live
+            let placeDir = tmp.appendingPathComponent("ui-place"), photoDir = tmp.appendingPathComponent("ui-place-photos")
+            for dir in [placeDir, photoDir] {
+                try? FileManager.default.removeItem(at: dir)
+                try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            }
+            try? Data("kept".utf8).write(to: placeDir.appendingPathComponent("inside.txt"))
+            let placePhotos = (1...9).map { photoDir.appendingPathComponent("shot \($0).jpg") }
+            for (k, photo) in placePhotos.enumerated() { _ = makePhoto(photo, width: 640, height: 480, bgr: color(k + 110)) }
+            let placeFile = file("ui-place-note.txt", "a note to come back to\n")
+            main { delegate?.open([placeDir]) }
+            main { delegate?.open([placeFile]) }
+            check("recent: a place opened is remembered with a bookmark, the last one first",
+                  wait { RecentPlaces.all.map(\.name) == ["ui-place-note.txt", "ui-place"] }
+                      && main { RecentPlaces.all.map(\.isFolder) == [false, true] && RecentPlaces.all.allSatisfy { !$0.bookmark.isEmpty } },
+                  "places=\(places())")
+            main { delegate?.open([placeDir]) }
+            check("recent: opening a place again moves it to the front without listing it twice",
+                  wait { RecentPlaces.all.map(\.name) == ["ui-place", "ui-place-note.txt"] }, "places=\(places())")
+            shown(placeDir).forEach(shut)
+            shown(placeFile).forEach(shut)
+            let manyPlaces = (1...12).map { file("ui-place-\($0).txt", "\($0)\n") }
+            main { manyPlaces.forEach { RecentPlaces.note($0) } }
+            check("recent: the list is bounded, and keeps the latest",
+                  wait { RecentPlaces.all.first?.name == "ui-place-12.txt" } && places().count == RecentPlaces.limit && !places().contains("ui-place"),
+                  "\(places().count) places")
+            main { RecentPlaces.clear() }
+
+            // The round trip itself. A bookmark is data in the preferences; resolving it yields access that is counted and given back.
+            main { RecentPlaces.note(placeDir) }
+            if wait({ RecentPlaces.all.count == 1 }), let stored = place("ui-place") {
+                var scope = resolved(stored)
+                let listed = scope.map { (try? FileManager.default.contentsOfDirectory(atPath: $0.url.path)) ?? [] }
+                check("bookmark: a stored bookmark resolves to the place it was made for, which can then be listed",
+                      scope?.url.path == placeDir.path && listed == ["inside.txt"], "path=\(scope?.url.path ?? "none") listed=\(listed ?? [])")
+                check("bookmark: access taken through a bookmark is counted while it is held", ScopedAccess.live == scopesBefore + 1,
+                      "\(ScopedAccess.live - scopesBefore) held")
+                scope = nil
+                check("bookmark: and given back when it is let go", ScopedAccess.live == scopesBefore)
+            } else {
+                check("bookmark: one could be made", false)
+            }
+
+            // Launching with nothing to open, the last place being a folder of photographs.
+            let reopenChoice = UserDefaults.standard.object(forKey: "ReopenLastLocation")
+            UserDefaults.standard.removeObject(forKey: "ReopenLastLocation")
+            main { RecentPlaces.note(photoDir) }
+            _ = wait { RecentPlaces.all.first?.name == "ui-place-photos" }
+            if let back = launch() {
+                check("launch: the window is a full document window, not a panel",
+                      main { (back.window?.frame.width ?? 0) >= 480 && back.window?.styleMask.contains(.resizable) == true && back.window?.toolbar != nil })
+                check("launch: it goes back to the folder last opened, with its sidebar",
+                      wait { back.url.path == photoDir.path && back.testContent is FolderContentView && back.testSidebar?.root.url.path == photoDir.path },
+                      "showing \(main { back.url.path }) as \(main { String(describing: back.testContent.map { type(of: $0) }) })")
+                usleep(700_000)
+                check("launch: a folder of photos comes back as a list, and not one of its files is opened",
+                      main { back.testContent is FolderContentView && back.testSelectedMode == 0 && back.testFolderModel?.suggestedMode == .grid }
+                          && placePhotos.allSatisfy { sent($0) == 0 },
+                      "requests=\(placePhotos.map(sent))")
+                check("launch: the place is reached through its bookmark, held by the window", ScopedAccess.live == scopesBefore + 1)
+                main { back.testChooseMode(1) }
+                check("launch: the grid is there for the asking", content(back, PhotoGridView.self) != nil && wait { placePhotos.allSatisfy { (loader.testSent[$0.path] ?? 0) > 0 } })
+                shut(back)
+                check("launch: closing the window gives the access back", wait { ScopedAccess.live == scopesBefore }, "\(ScopedAccess.live - scopesBefore) held")
+            } else {
+                check("launch: a window opens", false)
+            }
+            // The last place being a file: it opens as it would have, and a single file has no sidebar.
+            main { RecentPlaces.note(placeFile) }
+            _ = wait { RecentPlaces.all.first?.name == "ui-place-note.txt" }
+            if let back = launch() {
+                check("launch: a file last opened is opened again",
+                      wait { back.url.path == placeFile.path && back.testContent is TextRowsView && back.testDocument != 0 } && main { back.testSidebar == nil })
+                shut(back)
+            }
+            // The last place on a disk that does not answer. The window is there at once and stays
+            // usable; an answer that comes after it stopped waiting changes nothing and holds nothing.
+            let stalled = main { () -> DocumentWindowController? in
+                RecentPlaces.testStall = 1.2
+                delegate?.showBrowser(patience: 0.3)
+                RecentPlaces.testStall = 0
+                return DocumentWindowController.all.last
+            }
+            if let stalled {
+                check("launch: the window does not wait for the last place to answer",
+                      main { stalled.isStart && stalled.testContent is MessageView && stalled.window?.isVisible == true })
+                usleep(1_900_000)
+                check("launch: an answer that comes too late is let go, and the place is kept for next time",
+                      main { stalled.isStart } && ScopedAccess.live == scopesBefore && places().first == "ui-place-note.txt",
+                      "\(ScopedAccess.live - scopesBefore) held, places=\(places())")
+                shut(stalled)
+            }
+            // The last place gone, and behind it a bookmark that is not one. Neither may stop the launch.
+            let gone = tmp.appendingPathComponent("ui-place-gone")
+            try? FileManager.default.createDirectory(at: gone, withIntermediateDirectories: true)
+            main { RecentPlaces.note(gone) }
+            _ = wait { RecentPlaces.all.first?.name == "ui-place-gone" }
+            try? FileManager.default.removeItem(at: gone)
+            main { RecentPlaces.all = [RecentPlaces.all[0], RecentPlaces.Place(path: "/nowhere/torn", isFolder: true, bookmark: Data("not a bookmark".utf8))] + RecentPlaces.all.dropFirst() }
+            if let empty = launch() {
+                check("launch: with the last place gone the window opens empty, and the place is dropped from the list",
+                      wait { !RecentPlaces.all.contains { $0.name == "ui-place-gone" } } && main { empty.isStart && empty.testContent is MessageView },
+                      "places=\(places())")
+                check("launch: the empty window lists the recent places in its sidebar",
+                      wait { empty.testSidebar?.testVisibleNames == RecentPlaces.all.map(\.name) } && places().contains("ui-place-photos"),
+                      "sidebar=\(main { empty.testSidebar?.testVisibleNames ?? [] }) places=\(places())")
+                if let torn = place("torn") { main { delegate?.open(torn) } }
+                check("recent: a bookmark that cannot be resolved is dropped, and so is its row in the sidebar",
+                      wait { !RecentPlaces.all.contains { $0.name == "torn" } && empty.testSidebar?.testVisibleNames == RecentPlaces.all.map(\.name) }
+                          && main { empty.isStart } && ScopedAccess.live == scopesBefore)
+                // Choosing a place there opens it in that window. This time it was asked for, so photos show as photos.
+                let windows = main { DocumentWindowController.all.count }
+                main { empty.testSidebar?.testSelect(named: "ui-place-photos") }
+                check("recent: a place chosen in the sidebar opens in the same window, with a sidebar of its own",
+                      wait { empty.url.path == photoDir.path && empty.testContent is PhotoGridView && empty.testSidebar?.root.url.path == photoDir.path }
+                          && main { DocumentWindowController.all.count == windows && !empty.testCanGoBack } && ScopedAccess.live == scopesBefore + 1,
+                      "showing \(main { empty.url.path })")
+                shut(empty)
+            }
+            // With the preference off the window stays empty, and what is dropped on it opens in it.
+            UserDefaults.standard.set(false, forKey: "ReopenLastLocation")
+            if let empty = launch(), let target = main({ empty.testDropTarget }) {
+                usleep(500_000)
+                check("launch: with Reopen Last Location off, the window opens empty",
+                      main { empty.isStart && empty.testContent is MessageView && empty.window?.title == "Anything" && empty.testStatus.isEmpty })
+                check("launch: the system's own window restoration stays off",
+                      main { UserDefaults.standard.bool(forKey: "ApplePersistenceIgnoreState") && empty.window?.isRestorable == false })
+                let windows = main { DocumentWindowController.all.count }
+                main { _ = target.performDragOperation(TestDrag([placeFile], over: empty.window)) }
+                check("launch: a file dropped on the empty window opens in it, and the list of places makes way",
+                      wait { empty.url.path == placeFile.path && empty.testContent is TextRowsView }
+                          && main { DocumentWindowController.all.count == windows && empty.testSidebar == nil && !empty.testCanGoBack && empty.window?.title == "ui-place-note.txt" })
+                shut(empty)
+            } else {
+                check("launch: an empty window opens", false)
+            }
+            // File ▸ Open Recent, and the preference beside it.
+            let fileMenu = main { NSApp.mainMenu?.items.compactMap(\.submenu).first { $0.title == "File" } }
+            if let delegate, let fileMenu, let recent = main({ fileMenu.items.first { $0.title == "Open Recent" }?.submenu }),
+               let reopen = main({ fileMenu.items.first { $0.title == "Reopen Last Location at Launch" } }) {
+                let titles = main { () -> [String] in
+                    delegate.menuNeedsUpdate(recent)
+                    return recent.items.map { $0.isSeparatorItem ? "-" : $0.title }
+                }
+                check("menu: Open Recent lists the places, then Clear Menu", titles == places() + ["-", "Clear Menu"] && places().count >= 2, "\(titles)")
+                check("menu: Reopen Last Location at Launch is a checked preference, on unless turned off",
+                      main { () -> Bool in
+                          let off = delegate.validateMenuItem(reopen) && reopen.state == .off
+                          UserDefaults.standard.removeObject(forKey: "ReopenLastLocation")
+                          let byDefault = delegate.validateMenuItem(reopen) && reopen.state == .on
+                          delegate.toggleReopen(nil)
+                          return off && byDefault && delegate.validateMenuItem(reopen) && reopen.state == .off
+                      })
+                main { delegate.clearRecent(nil) }
+                check("menu: Clear Menu deletes the stored bookmarks",
+                      main { RecentPlaces.all.isEmpty && UserDefaults.standard.object(forKey: RecentPlaces.key) == nil })
+                check("menu: with nothing to clear, Clear Menu is all there is and it is disabled",
+                      main { () -> Bool in
+                          delegate.menuNeedsUpdate(recent)
+                          return recent.items.map(\.title) == ["Clear Menu"] && !delegate.validateMenuItem(recent.items[0])
+                      })
+            } else {
+                check("menu: File has Open Recent and the launch preference", false)
+            }
+            if let reopenChoice { UserDefaults.standard.set(reopenChoice, forKey: "ReopenLastLocation") } else { UserDefaults.standard.removeObject(forKey: "ReopenLastLocation") }
 
             // --- Folder: lists contents, folders first
             let folder = tmp.appendingPathComponent("ui-folder")
@@ -1709,6 +1896,7 @@ enum UITest {
 
             ProcessInfo.processInfo.endActivity(awake)
             main {
+                RecentPlaces.clear()
                 if let userFrame { UserDefaults.standard.set(userFrame, forKey: "NSWindow Frame Document") } else { UserDefaults.standard.removeObject(forKey: "NSWindow Frame Document") }
             }
             print(failures == 0 ? "\nALL PASSED" : "\n\(failures) FAILED")

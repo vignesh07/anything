@@ -1,5 +1,6 @@
 import Foundation
 import IOSurface
+import Security
 
 /// The pool of identical renderer services bundled with the app.
 public let rendererServiceNames = ["app.anything.Anything.Renderer", "app.anything.Anything.Renderer2", "app.anything.Anything.Renderer3"]
@@ -183,7 +184,18 @@ public struct ArchiveEntry: Codable {
 /// Tries things a sandboxed process must not be able to do. `true` means allowed.
 public enum SandboxProbe {
     public static func run() -> [String: Bool] {
-        ["network": canConnect(), "readHome": canReadHome(), "writeDisk": canWriteDisk()]
+        ["network": canConnect(), "readHome": canReadHome(), "writeDisk": canWriteDisk(), "bookmarks": canKeepBookmarks()]
+    }
+
+    /// The value this process was signed with for an entitlement, as the kernel holds it.
+    public static func entitlement(_ name: String) -> Any? {
+        guard let task = SecTaskCreateFromSelf(nil) else { return nil }
+        return SecTaskCopyValueForEntitlement(task, name as CFString, nil)
+    }
+
+    /// Whether this process may turn a stored bookmark back into access to a place the user once opened.
+    static func canKeepBookmarks() -> Bool {
+        entitlement("com.apple.security.files.bookmarks.app-scope") as? Bool == true
     }
 
     static func canConnect() -> Bool {

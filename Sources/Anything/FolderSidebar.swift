@@ -24,9 +24,32 @@ final class FolderSidebar: NSView, NSOutlineViewDataSource, NSOutlineViewDelegat
     private let scroll = NSScrollView()
     private let onSelect: (URL, Bool) -> Void
     private var quiet = false
+    /// Set when this is a list of places rather than a tree: the heading they are listed under.
+    private var heading: Node?
 
-    init(root url: URL, onSelect: @escaping (URL, Bool) -> Void) {
-        root = Node(url: url, isFolder: true)
+    convenience init(root url: URL, onSelect: @escaping (URL, Bool) -> Void) {
+        self.init(root: Node(url: url, isFolder: true), onSelect: onSelect)
+        load(root)
+    }
+
+    /// The other thing a sidebar shows: the places opened lately, in a window with nothing open
+    /// yet. It is a flat list under one heading. A folder in it cannot be unfolded here, because
+    /// the app cannot read it until it has been chosen and its bookmark turned back into access.
+    convenience init(places: [RecentPlaces.Place], onSelect: @escaping (RecentPlaces.Place) -> Void) {
+        let list = Node(url: DocumentWindowController.Start.url, isFolder: true)
+        let heading = Node(url: URL(fileURLWithPath: places.isEmpty ? "No Recent Places" : "Recent"), isFolder: true)
+        heading.children = places.map { Node(url: URL(fileURLWithPath: $0.path), isFolder: $0.isFolder) }
+        list.children = [heading]
+        self.init(root: list, heading: heading) { url, _ in
+            if let place = places.first(where: { $0.path == url.path }) { onSelect(place) }
+        }
+        outline.floatsGroupRows = false
+        outline.expandItem(heading)
+    }
+
+    private init(root: Node, heading: Node? = nil, onSelect: @escaping (URL, Bool) -> Void) {
+        self.root = root
+        self.heading = heading
         self.onSelect = onSelect
         super.init(frame: .zero)
         let column = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("name"))
@@ -49,7 +72,6 @@ final class FolderSidebar: NSView, NSOutlineViewDataSource, NSOutlineViewDelegat
         line.autoresizingMask = [.height, .minXMargin]
         line.frame = NSRect(x: bounds.width - 1, y: 0, width: 1, height: bounds.height)
         addSubview(line)
-        load(root)
     }
 
     /// Reads a folder in the background and shows its entries when they arrive, so a huge
@@ -94,11 +116,28 @@ final class FolderSidebar: NSView, NSOutlineViewDataSource, NSOutlineViewDelegat
     }
 
     func outlineView(_ outlineView: NSOutlineView, isItemExpandable item: Any) -> Bool {
-        (item as? Node)?.isFolder ?? false
+        heading == nil ? (item as? Node)?.isFolder ?? false : item as? Node === heading
     }
+
+    func outlineView(_ outlineView: NSOutlineView, isGroupItem item: Any) -> Bool { item as? Node === heading }
+
+    func outlineView(_ outlineView: NSOutlineView, shouldSelectItem item: Any) -> Bool { item as? Node !== heading }
+
+    /// The heading stays open: there is nothing else in the list to make room for.
+    func outlineView(_ outlineView: NSOutlineView, shouldShowOutlineCellForItem item: Any) -> Bool { item as? Node !== heading }
 
     func outlineView(_ outlineView: NSOutlineView, viewFor tableColumn: NSTableColumn?, item: Any) -> NSView? {
         guard let node = item as? Node else { return nil }
+        if node === heading {
+            let cell = NSTableCellView()
+            let label = NSTextField(labelWithString: node.url.lastPathComponent)
+            label.translatesAutoresizingMaskIntoConstraints = false
+            cell.addSubview(label)
+            cell.textField = label
+            NSLayoutConstraint.activate([label.leadingAnchor.constraint(equalTo: cell.leadingAnchor, constant: 2),
+                                         label.centerYAnchor.constraint(equalTo: cell.centerYAnchor)])
+            return cell
+        }
         let id = NSUserInterfaceItemIdentifier("row")
         let cell = outlineView.makeView(withIdentifier: id, owner: nil) as? NSTableCellView ?? {
             let cell = NSTableCellView()
@@ -122,6 +161,8 @@ final class FolderSidebar: NSView, NSOutlineViewDataSource, NSOutlineViewDelegat
             return cell
         }()
         cell.textField?.stringValue = node.url.lastPathComponent
+        // Two recent places can share a name; where each one is tells them apart.
+        cell.toolTip = heading == nil ? nil : node.url.path
         cell.imageView?.image = node.isFolder ? DirectoryScanner.folderOutlineIcon : node.isCloudOnly ? DirectoryScanner.cloudIcon : DirectoryScanner.fileIcon
         return cell
     }
@@ -170,7 +211,7 @@ final class FolderSidebar: NSView, NSOutlineViewDataSource, NSOutlineViewDelegat
 
     // Test support
     var testVisibleNames: [String] {
-        (0..<outline.numberOfRows).compactMap { (outline.item(atRow: $0) as? Node)?.url.lastPathComponent }
+        (0..<outline.numberOfRows).compactMap { outline.item(atRow: $0) as? Node }.filter { $0 !== heading }.map(\.url.lastPathComponent)
     }
 
     /// Gives the tree the keyboard, as a click in it would.

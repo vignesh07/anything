@@ -36,6 +36,36 @@ enum SelfTest {
             check("renderer: network blocked", probe?["network"] == false)
             check("renderer: home folder blocked", probe?["readHome"] == false)
             check("renderer: disk writes blocked", probe?["writeDisk"] == false)
+            check("renderer: cannot return to any place by a bookmark", probe?["bookmarks"] == false)
+
+            // What the app can reach, exactly. It is signed with four entitlements: the sandbox,
+            // reading what the user chooses, bookmarks that lead back to those places and nowhere
+            // else, and outgoing connections. The kernel is asked what this process really holds.
+            let held = ["com.apple.security.app-sandbox", "com.apple.security.files.user-selected.read-only",
+                        "com.apple.security.files.bookmarks.app-scope", "com.apple.security.network.client"]
+            check("app: sandboxed; may read what you choose, return to it by a bookmark, and connect out",
+                  held.allSatisfy { SandboxProbe.entitlement($0) as? Bool == true } && app["bookmarks"] == true)
+            let withheld = ["files.user-selected.read-write", "files.user-selected.executable", "files.bookmarks.document-scope", "files.all",
+                            "files.downloads.read-only", "files.downloads.read-write", "files.pictures.read-only", "files.pictures.read-write",
+                            "files.music.read-only", "files.music.read-write", "files.movies.read-only", "files.movies.read-write",
+                            "assets.pictures.read-only", "assets.pictures.read-write", "assets.music.read-only", "assets.movies.read-only",
+                            "temporary-exception.files.absolute-path.read-only", "temporary-exception.files.absolute-path.read-write",
+                            "temporary-exception.files.home-relative-path.read-only", "temporary-exception.files.home-relative-path.read-write",
+                            "network.server", "personal-information.photos-library", "automation.apple-events", "inherit"]
+            let extra = withheld.filter { SandboxProbe.entitlement("com.apple.security." + $0) != nil }
+            check("app: holds no other way to a file: nothing to write with, no folder of its own choosing", extra.isEmpty, extra.joined(separator: ", "))
+            // A bookmark made in the sandbox comes back as access that is started and stopped; with
+            // none in use, the home folder is as far away as it was above.
+            let marked = FileManager.default.temporaryDirectory.appendingPathComponent("selftest-place")
+            try? FileManager.default.createDirectory(at: marked, withIntermediateDirectories: true)
+            var stale = false
+            let bookmark = try? marked.bookmarkData(options: [.withSecurityScope, .securityScopeAllowOnlyReadAccess], includingResourceValuesForKeys: nil, relativeTo: nil)
+            let returned = bookmark.flatMap { try? URL(resolvingBookmarkData: $0, options: [.withSecurityScope, .withoutUI, .withoutMounting], relativeTo: nil, bookmarkDataIsStale: &stale) }
+            let started = returned?.startAccessingSecurityScopedResource() ?? false
+            if started { returned?.stopAccessingSecurityScopedResource() }
+            check("app: a read-only bookmark is made and resolved inside the sandbox", started && returned?.path == marked.path && !stale,
+                  "made=\(bookmark != nil) resolved=\(returned?.path ?? "no") started=\(started)")
+            check("app: with no bookmark in use, the home folder is still blocked", SandboxProbe.run()["readHome"] == false)
 
             // 2. A large text file, end to end.
             let tmp = FileManager.default.temporaryDirectory
@@ -127,7 +157,7 @@ enum SelfTest {
                 let probe: [String: Bool]?? = wait("thumbnail probe") { reply in main { pool.probeThumbnailWorker(worker, reply: reply) } }
                 let p = probe ?? nil
                 check("thumbnail worker \(worker + 1): sandboxed",
-                      p?["network"] == false && p?["readHome"] == false && p?["writeDisk"] == false)
+                      p?["network"] == false && p?["readHome"] == false && p?["writeDisk"] == false && p?["bookmarks"] == false)
             }
 
             // The renderer has no entitlement beyond its sandbox, and still has to be able to make a
