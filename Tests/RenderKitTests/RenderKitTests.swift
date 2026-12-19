@@ -957,7 +957,14 @@ final class MediaTests: XCTestCase {
         let done = DispatchSemaphore(value: 0)
         writer.finishWriting { done.signal() }
         done.wait()
+        // A machine with no H.264 encoder, as a virtual one may be, writes no movie. That is said,
+        // so that a test of playing a movie is not mistaken for failing when it had none to play.
+        guard writer.status == .completed, ((try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0) ?? 0 > 1000 else {
+            throw NoEncoder(reason: writer.error.map { "\($0)" } ?? "the writer ended in state \(writer.status.rawValue)")
+        }
     }
+
+    struct NoEncoder: Error { let reason: String }
 
     func load(_ d: Document) -> Bool {
         guard let player = d.media() else { return false }
@@ -981,10 +988,14 @@ final class MediaTests: XCTestCase {
     func testVideoDecodesToSurfacesAndSeeks() throws {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent("anything-\(UUID().uuidString).mp4")
         defer { try? FileManager.default.removeItem(at: url) }
-        try Self.makeMovie(url)
+        do {
+            try Self.makeMovie(url)
+        } catch let missing as NoEncoder {
+            throw XCTSkip("this machine cannot encode the movie the test plays: \(missing.reason)")
+        }
         let d = try Document(fd: Darwin.open(url.path, O_RDONLY), name: "clip.mp4")
         XCTAssertEqual(d.info.kind, "media")
-        XCTAssertTrue(load(d))
+        XCTAssertTrue(load(d), "the movie was written, so not being able to load it is a failure of playing it")
         let player = try XCTUnwrap(d.media())
         XCTAssertEqual([player.width, player.height], [320, 240])
         XCTAssertEqual(player.duration, 1.0, accuracy: 0.1)
