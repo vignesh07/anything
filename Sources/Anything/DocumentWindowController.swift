@@ -589,11 +589,30 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTo
 
     /// The list of recent places is the sidebar of a window with nothing open, and of no other.
     @objc private func placesChanged() {
-        guard isStart else { return }
+        guard isStart || sidebar?.isTree == false else { return }
         let hidden = sidebar != nil && sidebarHost.isHidden
         detachSidebar()
-        attach(FolderSidebar(places: RecentPlaces.all) { place in (NSApp.delegate as? AppDelegate)?.open(place) })
+        attachPlaces()
         if hidden { toggleSidebar(nil) }
+    }
+
+    /// The sidebar of a window with no folder to show a tree of: the places to start from. First
+    /// the user's own folders, which are asked for the first time one is gone to, then what was
+    /// opened lately. A window always has one or the other, so there is always somewhere to go.
+    private func attachPlaces() {
+        let home = AppDelegate.home
+        let standing = [home] + ["Desktop", "Documents", "Downloads", "Pictures"].map { home.appendingPathComponent($0, isDirectory: true) }
+        let fixed = standing.map { RecentPlaces.Place(path: RecentPlaces.path(of: $0), isFolder: true, bookmark: Data()) }
+        let recent = RecentPlaces.all.filter { place in !fixed.contains { $0.path == place.path } }
+        attach(FolderSidebar(places: fixed + recent) { [weak self] place in
+            guard let app = NSApp.delegate as? AppDelegate else { return }
+            // One of the user's own folders has no bookmark of its own: it is browsed to, and asked for if need be.
+            if place.bookmark.isEmpty {
+                app.browse(URL(fileURLWithPath: place.path, isDirectory: true), in: self?.isStart == false ? self : nil)
+            } else {
+                app.open(place)
+            }
+        })
     }
 
     /// At launch: goes back to the place the user last opened, if it can be reached before the
@@ -624,6 +643,8 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTo
         // processes apart from the ones holding open files; a file kept in the cloud is never
         // opened unasked either way.
         // The first folder opened becomes the root of a browser: tree on the left, selection on the right.
+        // A list of places gives way to the tree of the folder gone to.
+        if sidebar?.isTree == false { detachSidebar() }
         if sidebar == nil { attach(FolderSidebar(root: url) { [weak self] target, _ in self?.navigate(to: target) }) }
         window?.subtitle = "Folder"
         showTier(web: false)
@@ -744,6 +765,9 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTo
         self.window?.subtitle = "\(info.typeName) — \(byteString(info.size))\(inside)"
         self.useModes(folder: false)
         self.modeControl.setEnabled(self.hasPreview, forSegment: Mode.preview.rawValue)
+        // A file opened on its own, from Finder or at launch, is shown in its folder with the tree
+        // beside it whenever the app may already read that folder. It is never asked for here.
+        if sidebar == nil, Self.attachesSidebarUnasked { showEnclosingFolder(asking: false) }
         let wanted = modeWhenOpened
         modeWhenOpened = nil
         self.show(wanted ?? (self.hasPreview ? .preview : info.kind == "text" ? .text : .hex))
@@ -1030,8 +1054,11 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTo
     /// A single file was opened, so there is no sidebar: the app was given the file and not the
     /// folder around it. This attaches one rooted at that folder, with the file selected and left
     /// as it is. The folder is asked for only if nothing already lets the app read it.
-    private func showEnclosingFolder() {
-        guard !isStart, sidebar == nil else { return }
+    /// Test seam: off while tests that open single files expect them to stay single.
+    static var attachesSidebarUnasked = true
+
+    private func showEnclosingFolder(asking: Bool = true) {
+        guard !isStart, sidebar == nil, location.members.isEmpty else { return }
         let file = url, folder = url.deletingLastPathComponent()
         let attach: (URL, ScopedAccess?) -> Void = { [weak self] root, scope in
             guard let self, self.sidebar == nil, self.url == file else { return }
@@ -1051,9 +1078,17 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTo
             DispatchQueue.main.async { [weak self] in
                 if readable { return attach(folder, nil) }
                 // Or inside a folder the app holds a bookmark to.
-                guard let place = RecentPlaces.covering(folder) else { self?.askForFolder(folder, then: attach); return }
+                // Failing both, and not asking: the places to start from, so the window is never without a way out.
+                let giveUp = { [weak self] in
+                    guard let self, self.sidebar == nil, self.url == file else { return }
+                    self.attachPlaces()
+                }
+                guard let place = RecentPlaces.covering(folder) else {
+                    if asking { self?.askForFolder(folder, then: attach) } else { giveUp() }
+                    return
+                }
                 RecentPlaces.resolve(place) { scope in
-                    if let scope { attach(folder, scope) } else { self?.askForFolder(folder, then: attach) }
+                    if let scope { attach(folder, scope) } else if asking { self?.askForFolder(folder, then: attach) } else { giveUp() }
                 }
             }
         }

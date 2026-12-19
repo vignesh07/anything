@@ -121,6 +121,8 @@ enum UITest {
             // a condition that is already being run there, and waiting on oneself is a crash.
             func main<T>(_ body: () -> T) -> T { Thread.isMainThread ? body() : DispatchQueue.main.sync(execute: body) }
             // Every check that names an order means the order by name. The user's own is put back at the end.
+            // A file opened alone stays alone unless a check turns this on: here every folder is the app's own and can be read.
+            main { DocumentWindowController.attachesSidebarUnasked = false }
             let usersSort = main { FolderModel.sort }, usersHidden = main { DirectoryScanner.showsHidden }
             main { FolderModel.sort = (.name, true); DirectoryScanner.showsHidden = false }
             func wait(seconds: Double = 8, _ condition: @escaping () -> Bool) -> Bool {
@@ -945,12 +947,14 @@ enum UITest {
                 check("launch: with the last place gone the window opens empty, and the place is dropped from the list",
                       wait { !RecentPlaces.all.contains { $0.name == "ui-place-gone" } } && main { empty.isStart && empty.testContent is MessageView },
                       "places=\(places())")
-                check("launch: the empty window lists the recent places in its sidebar",
-                      wait { empty.testSidebar?.testVisibleNames == RecentPlaces.all.map(\.name) } && places().contains("ui-place-photos"),
+                // The user's own folders come first, always, and what was opened lately after them.
+                let standing = [AppDelegate.home.lastPathComponent, "Desktop", "Documents", "Downloads", "Pictures"]
+                check("launch: the empty window lists the user's own folders and then the recent places in its sidebar",
+                      wait { empty.testSidebar?.testVisibleNames == standing + RecentPlaces.all.map(\.name) } && places().contains("ui-place-photos"),
                       "sidebar=\(main { empty.testSidebar?.testVisibleNames ?? [] }) places=\(places())")
                 if let torn = place("torn") { main { delegate?.open(torn) } }
                 check("recent: a bookmark that cannot be resolved is dropped, and so is its row in the sidebar",
-                      wait { !RecentPlaces.all.contains { $0.name == "torn" } && empty.testSidebar?.testVisibleNames == RecentPlaces.all.map(\.name) }
+                      wait { !RecentPlaces.all.contains { $0.name == "torn" } && empty.testSidebar?.testVisibleNames == standing + RecentPlaces.all.map(\.name) }
                           && main { empty.isStart } && ScopedAccess.live == scopesBefore)
                 // Choosing a place there opens it in that window. This time it was asked for, so photos show as photos.
                 let windows = main { DocumentWindowController.all.count }
@@ -1947,6 +1951,14 @@ enum UITest {
                     RecentPlaces.clear()
                 }
                 check("browse: Clear Menu forgets what was allowed as well", main { RecentPlaces.roots.isEmpty })
+                // A file opened on its own, as from Finder, comes with its folder's tree when that folder can be read.
+                main { DocumentWindowController.attachesSidebarUnasked = true }
+                let withTree = open(estate.appendingPathComponent("gate.txt"))
+                check("browse: a file opened alone is shown with its folder's tree beside it, the file selected, when the folder can be read",
+                      content(withTree, TextRowsView.self) != nil && wait { withTree.testSidebar?.root.url.lastPathComponent == "ui-estate" && withTree.testSidebar?.testSelectedName == "gate.txt" },
+                      "sidebar \(main { withTree.testSidebar?.testVisibleNames ?? [] })")
+                shut(withTree)
+                main { DocumentWindowController.attachesSidebarUnasked = false }
                 check("browse: home is the user's, not the app's container", !AppDelegate.home.path.contains("/Library/Containers/") && AppDelegate.home.path.hasPrefix("/Users/"), AppDelegate.home.path)
             }
 
@@ -2248,6 +2260,36 @@ enum UITest {
                 ask("unwanted.nef", wanted: false)
                 check("develop: a photo no longer on screen when its turn comes is not developed", wait { outcomes.last == "unwanted.nef passed over" } && main { began.count == 2 })
                 main { developer.testInstead = nil }
+            }
+
+            // --- Real camera files, where there are some: developed only when the stored preview really is too small
+            do {
+                let samples = tmp.appendingPathComponent("raw-samples")
+                let full = samples.appendingPathComponent("canon.cr2"), small = samples.appendingPathComponent("iphone.dng")
+                if FileManager.default.fileExists(atPath: full.path), FileManager.default.fileExists(atPath: small.path) {
+                    let fullDoc = open(full)
+                    size(fullDoc)
+                    if let view = content(fullDoc, ImageContentView.self) {
+                        // Made larger and smaller, as a window is: each size asks for more of the preview, never for developing.
+                        _ = wait { view.testLoaded > 0 }
+                        size(fullDoc, 1500, 1000)
+                        _ = wait { view.testLoaded > 1800 }
+                        usleep(700_000)
+                        check("raw: a file whose camera stored a full-size preview is shown from it at any window size, and is not developed",
+                              main { !view.testDeveloped && fullDoc.testStatus.contains("camera’s preview") }, "status=\(main { fullDoc.testStatus }) loaded=\(main { view.testLoaded })")
+                    }
+                    shut(fullDoc)
+                    let smallDoc = open(small)
+                    size(smallDoc, 1500, 1000)
+                    if let view = content(smallDoc, ImageContentView.self) {
+                        check("raw: a file whose stored preview is smaller than the window is shown from it first, then developed",
+                              wait(seconds: 30) { view.testDeveloped && view.testLoaded > 1500 } && main { smallDoc.testStatus.contains("developed from RAW") },
+                              "status=\(main { smallDoc.testStatus }) loaded=\(main { view.testLoaded })")
+                    }
+                    shut(smallDoc)
+                } else {
+                    print("SKIP  raw: no camera files in \(samples.path)")
+                }
             }
 
             // What the loader promises about window-size pictures, asked of it directly: a viewer's

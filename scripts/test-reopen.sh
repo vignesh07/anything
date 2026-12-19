@@ -45,11 +45,11 @@ expect "a file handed to the app is shown" dump-reopen-note.txt.txt "view: TextR
 launch --args
 expect "after quitting, launching with nothing returns to that file" dump-reopen-note.txt.txt "view: TextRowsView" "1 line"
 launch --args -ReopenLastLocation NO
-expect "with the preference off, the window opens empty and lists both places" dump-Anything.txt "view: MessageView" "sidebar: reopen-note.txt, reopen-place"
+expect "with the preference off, the window opens empty and lists both places" dump-Anything.txt "view: MessageView" "sidebar: $(basename "$HOME"), Desktop, Documents, Downloads, Pictures, reopen-note.txt, reopen-place"
 rm -rf "$DIR/reopen-note.txt" "$DIR/reopen-place"
 launch --args
 expect "with the last place deleted, the window opens empty" dump-Anything.txt "view: MessageView"
 launch --args
-expect "and a place that could not be returned to is no longer listed" dump-Anything.txt "view: MessageView" "sidebar: $"
+expect "and a place that could not be returned to is no longer listed" dump-Anything.txt "view: MessageView" "sidebar: $(basename "$HOME"), Desktop, Documents, Downloads, Pictures$"
 
 [ $FAILED = 0 ] && echo "PASS  places are returned to across launches" || { echo "FAIL"; exit 1; }

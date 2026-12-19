@@ -57,7 +57,7 @@ final class FolderSidebar: NSView, NSOutlineViewDataSource, NSOutlineViewDelegat
     /// the app cannot read it until it has been chosen and its bookmark turned back into access.
     convenience init(places: [RecentPlaces.Place], onSelect: @escaping (RecentPlaces.Place) -> Void) {
         let list = Node(url: DocumentWindowController.Start.url, isFolder: true)
-        let heading = Node(url: URL(fileURLWithPath: places.isEmpty ? "No Recent Places" : "Recent"), isFolder: true)
+        let heading = Node(url: URL(fileURLWithPath: "Places"), isFolder: true)
         heading.children = places.map { Node(url: URL(fileURLWithPath: $0.path), isFolder: $0.isFolder) }
         list.children = [heading]
         self.init(root: list, heading: heading) { url, _ in
