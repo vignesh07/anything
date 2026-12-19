@@ -638,6 +638,18 @@ enum UITest {
                   main { DocumentWindowController.all.filter { $0.url == tabA }.count == 1 && tabbed[0].window?.tabGroup?.selectedWindow === tabbed[0].window })
             main { tabbed[1].window?.performClose(nil) }
             check("tabs: closing a tab leaves the other open", wait { DocumentWindowController.all.filter { [tabA, tabB].contains($0.url) }.count == 1 })
+            // The preference is the user's own, so it is put back as it was.
+            let tabsChoice = UserDefaults.standard.object(forKey: "OpenInTabs")
+            UserDefaults.standard.set(false, forKey: "OpenInTabs")
+            let tabC = file("tab-c.txt", "third\n")
+            main { (NSApp.delegate as? AppDelegate)?.open([tabC]) }
+            let alone = main { DocumentWindowController.all.filter { $0.url == tabC } }
+            check("tabs: with Open Files in Tabs off, a file opens in a window of its own",
+                  alone.count == 1 && content(alone[0], TextRowsView.self) != nil
+                      && main { (alone[0].window?.tabbedWindows?.count ?? 1) == 1 && (tabbed[0].window?.tabbedWindows?.count ?? 1) == 1 },
+                  "tabs beside it: \(main { alone.first?.window?.tabbedWindows?.count ?? 0 })")
+            if let tabsChoice { UserDefaults.standard.set(tabsChoice, forKey: "OpenInTabs") } else { UserDefaults.standard.removeObject(forKey: "OpenInTabs") }
+            alone.forEach(shut)
             tabbed.prefix(1).forEach(shut)
 
             // --- Folder: lists contents, folders first

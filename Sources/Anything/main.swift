@@ -79,7 +79,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
                 host.addTabbedWindow(window, ordered: .above)
                 window.makeKeyAndOrderFront(nil)
             } else {
+                // A window that prefers tabs joins the frontmost one by itself as it is shown, which
+                // is the very thing the user turned off. Afterwards it follows the system's setting.
+                if !opensInTabs { controller.window?.tabbingMode = .disallowed }
                 controller.showWindow(nil)
+                if !opensInTabs { controller.window?.tabbingMode = .automatic }
             }
             NSDocumentController.shared.noteNewRecentDocumentURL(url)
         }
