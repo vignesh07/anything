@@ -414,6 +414,9 @@ final class PhotoGridView: RowsView, NSMenuItemValidation {
         if !restorePending { model.top = top * Double(columns) }
     }
 
+    /// The files selected, in the order shown.
+    var chosen: [String] { selected.filter { $0 < entries.count }.map { entries[$0].name } }
+
     private var selectedNames: Set<String> {
         Set(selected.filter { $0 < entries.count }.map { entries[$0].name })
     }

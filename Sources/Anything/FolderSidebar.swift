@@ -194,6 +194,18 @@ final class FolderSidebar: NSView, NSOutlineViewDataSource, NSOutlineViewDelegat
     }
 
     /// Highlights a file the main pane navigated to by itself, without reporting it back.
+    /// Reads the tree again from its root, as when what counts as hidden changes, and comes back to `url`.
+    func reread(revealing url: URL?) {
+        guard heading == nil else { return }
+        root.children = nil
+        root.loading = false
+        quiet = true
+        outline.reloadData()
+        quiet = false
+        if let url { reveal(url) }
+        load(root)
+    }
+
     func reveal(_ url: URL) {
         var chain: [Node] = []
         var folder = root

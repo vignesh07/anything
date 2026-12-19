@@ -293,6 +293,32 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTo
     var testKeptCount: Int { kept.count }
     var testFolderModel: FolderModel? { folderModel }
     func stackingChanged() { folderModel?.restack() }
+    func hiddenChanged() {
+        folderModel?.rescan()
+        sidebar?.reread(revealing: isStart ? nil : url)
+    }
+
+    /// What a command about "this file" means here: the files selected in a folder, or failing
+    /// that the file or folder the window is showing. Nothing inside an archive, which has no place on disk.
+    var subjects: [URL] {
+        guard !isStart, location.members.isEmpty else { return [] }
+        let names = (content as? FolderContentView)?.chosen ?? (content as? PhotoGridView)?.chosen ?? []
+        return names.isEmpty || !showsFolder ? [url] : names.map { url.appendingPathComponent($0) }
+    }
+
+    @objc func revealInFinder(_ sender: Any?) {
+        let urls = subjects
+        if !urls.isEmpty { testRevealed = urls; if !UITest.running { NSWorkspace.shared.activateFileViewerSelecting(urls) } }
+    }
+
+    @objc func copyPath(_ sender: Any?) {
+        let urls = subjects
+        guard !urls.isEmpty else { return }
+        clipboard.clearContents()
+        clipboard.setString(urls.map(\.path).joined(separator: "\n"), forType: .string)
+    }
+
+    var testRevealed: [URL] = []
     func sortChanged() {
         // The place of the photo showing in its folder has changed with the order.
         photoIndex = nil
@@ -1115,6 +1141,8 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTo
         case #selector(goBack(_:)): return !backStack.isEmpty
         case #selector(goForward(_:)): return !forwardStack.isEmpty
         case #selector(goUp(_:)): return parentLocation != nil
+        case #selector(revealInFinder(_:)), #selector(copyPath(_:)):
+            return !subjects.isEmpty
         case #selector(togglePhotoInfo(_:)):
             item.title = ImageContentView.showsInfo ? "Hide Info" : "Show Info"
             return content is ImageContentView

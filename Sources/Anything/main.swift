@@ -45,6 +45,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         DocumentWindowController.all.forEach { $0.sortChanged() }
     }
 
+    /// Whether files the system hides are listed.
+    @objc func toggleHidden(_ sender: Any?) {
+        DirectoryScanner.showsHidden.toggle()
+        DocumentWindowController.all.forEach { $0.hiddenChanged() }
+    }
+
     @objc func chooseWebRendering(_ sender: NSMenuItem) {
         WebRendering.current = WebRendering(rawValue: sender.representedObject as? String ?? "") ?? .ask
     }
@@ -58,6 +64,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         if item.action == #selector(clearRecent(_:)) { return !RecentPlaces.all.isEmpty }
         if item.action == #selector(togglePhotoGrid(_:)) { item.state = FolderModel.opensPhotoFoldersAsGrid ? .on : .off }
         if item.action == #selector(toggleStacking(_:)) { item.state = FolderModel.stacksRawWithJpeg ? .on : .off }
+        if item.action == #selector(toggleHidden(_:)) { item.state = DirectoryScanner.showsHidden ? .on : .off }
         if item.action == #selector(chooseSort(_:)) {
             let sort = FolderModel.sort
             let mine = item.representedObject as? String == sort.by.rawValue
@@ -282,6 +289,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
                 return recent
             }(),
             .separator(),
+            item("Reveal in Finder", #selector(DocumentWindowController.revealInFinder(_:)), "r", [.command, .shift]),
+            item("Copy Path", #selector(DocumentWindowController.copyPath(_:)), "c", [.command, .option]),
+            .separator(),
             {
                 let i = item("Open Files in Tabs", #selector(toggleOpenInTabs(_:)))
                 i.target = self
@@ -320,6 +330,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
             web,
             {
                 let i = item("Show Photo Folders as a Grid", #selector(togglePhotoGrid(_:)))
+                i.target = self
+                return i
+            }(),
+            {
+                let i = item("Show Hidden Files", #selector(toggleHidden(_:)), ".", [.command, .shift])
                 i.target = self
                 return i
             }(),

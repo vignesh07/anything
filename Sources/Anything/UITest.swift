@@ -121,8 +121,8 @@ enum UITest {
             // a condition that is already being run there, and waiting on oneself is a crash.
             func main<T>(_ body: () -> T) -> T { Thread.isMainThread ? body() : DispatchQueue.main.sync(execute: body) }
             // Every check that names an order means the order by name. The user's own is put back at the end.
-            let usersSort = main { FolderModel.sort }
-            main { FolderModel.sort = (.name, true) }
+            let usersSort = main { FolderModel.sort }, usersHidden = main { DirectoryScanner.showsHidden }
+            main { FolderModel.sort = (.name, true); DirectoryScanner.showsHidden = false }
             func wait(seconds: Double = 8, _ condition: @escaping () -> Bool) -> Bool {
                 let deadline = Date().addingTimeInterval(seconds)
                 while Date() < deadline {
@@ -1820,6 +1820,43 @@ enum UITest {
             }
             shut(stepDoc)
 
+            // --- Hidden files, and the commands about the file in hand
+            do {
+                let nook = tmp.appendingPathComponent("ui-hidden")
+                try? FileManager.default.removeItem(at: nook)
+                try? FileManager.default.createDirectory(at: nook.appendingPathComponent(".git"), withIntermediateDirectories: true)
+                for name in [".env", "shown.txt", "second.txt"] { try? Data("x".utf8).write(to: nook.appendingPathComponent(name)) }
+                let nookDoc = open(nook)
+                let app = main { NSApp.delegate as? AppDelegate }
+                if let list = content(nookDoc, FolderContentView.self), wait({ list.testNames == ["second.txt", "shown.txt"] }) {
+                    let item = NSMenuItem(title: "Show Hidden Files", action: #selector(AppDelegate.toggleHidden(_:)), keyEquivalent: ".")
+                    check("hidden: files the system hides are left out, and the menu says so", main { app?.validateMenuItem(item) == true && item.state == .off })
+                    main { app?.toggleHidden(nil) }
+                    check("hidden: shown when asked, folders first", wait { list.testNames == [".git", ".env", "second.txt", "shown.txt"] }, "names=\(main { list.testNames })")
+                    check("hidden: and in the sidebar too", wait { nookDoc.testSidebar?.testVisibleNames.contains(".env") == true }, "sidebar=\(main { nookDoc.testSidebar?.testVisibleNames ?? [] })")
+                    main { app?.toggleHidden(nil) }
+                    check("hidden: and left out again", wait { list.testNames == ["second.txt", "shown.txt"] } && wait { nookDoc.testSidebar?.testVisibleNames.contains(".env") == false })
+                    // With nothing selected the commands are about the folder; with a selection, about that.
+                    let reveal = NSMenuItem(title: "Reveal in Finder", action: #selector(DocumentWindowController.revealInFinder(_:)), keyEquivalent: "")
+                    main { nookDoc.revealInFinder(nil); nookDoc.copyPath(nil) }
+                    check("commands: with nothing selected they are about the folder",
+                          main { nookDoc.validateMenuItem(reveal) && nookDoc.testRevealed.map(\.lastPathComponent) == ["ui-hidden"] && clipboard.string(forType: .string)?.hasSuffix("/ui-hidden") == true })
+                    main { list.testSelect(["second.txt", "shown.txt"]); nookDoc.revealInFinder(nil); nookDoc.copyPath(nil) }
+                    check("commands: with files selected they are about those", main { nookDoc.testRevealed.map(\.lastPathComponent) == ["second.txt", "shown.txt"] }
+                          && main { clipboard.string(forType: .string)?.split(separator: "\n").map { String($0.split(separator: "/").last ?? "") } == ["second.txt", "shown.txt"] },
+                          "revealed=\(main { nookDoc.testRevealed.map(\.lastPathComponent) }) copied=\(main { clipboard.string(forType: .string) ?? "nothing" })")
+                    main { nookDoc.navigate(to: nook.appendingPathComponent("shown.txt")) }
+                    if content(nookDoc, TextRowsView.self) != nil {
+                        main { nookDoc.copyPath(nil) }
+                        check("commands: with a file open they are about it", main { clipboard.string(forType: .string)?.hasSuffix("/ui-hidden/shown.txt") == true })
+                    }
+                } else {
+                    check("hidden: the folder opens as a list without its hidden files", false, "names=\(main { (nookDoc.testContent as? FolderContentView)?.testNames ?? [] })")
+                }
+                shut(nookDoc)
+                main { DirectoryScanner.showsHidden = false }
+            }
+
             // --- Order: by name, date, size or kind, from the menu or a heading of the list
             do {
                 let sorted = tmp.appendingPathComponent("ui-sorted")
@@ -2487,7 +2524,7 @@ enum UITest {
                 RecentPlaces.clear()
                 if let userFrame { UserDefaults.standard.set(userFrame, forKey: "NSWindow Frame Document") } else { UserDefaults.standard.removeObject(forKey: "NSWindow Frame Document") }
             }
-            main { FolderModel.sort = usersSort }
+            main { FolderModel.sort = usersSort; DirectoryScanner.showsHidden = usersHidden }
             print(failures == 0 ? "\nALL PASSED" : "\n\(failures) FAILED")
             exit(failures == 0 ? 0 : 1)
         }

@@ -96,7 +96,14 @@ enum DirectoryScanner {
     static var lastTimings = (read: 0.0, sort: 0.0)
 
     /// `photos` counts the returned entries that are photos.
+    /// Whether files the system hides (a name beginning with a dot, or the hidden flag) are listed.
+    static var showsHidden: Bool {
+        get { UserDefaults.standard.bool(forKey: "ShowHiddenFiles") }
+        set { UserDefaults.standard.set(newValue, forKey: "ShowHiddenFiles") }
+    }
+
     static func scan(_ url: URL, limit: Int = 1_000_000) -> (entries: [DirEntry], total: Int, photos: Int) {
+        let hidden = showsHidden
         let fd = open(url.path, O_RDONLY | O_DIRECTORY)
         guard fd >= 0 else { return ([], 0, 0) }
         defer { close(fd) }
@@ -153,7 +160,7 @@ enum DirectoryScanner {
                 }
                 if got.fileattr & attrgroup_t(ATTR_FILE_DATALENGTH) != 0, f + 8 <= p + length { bytes = f.loadUnaligned(as: off_t.self) }
                 p += length
-                guard !name.isEmpty, !name.hasPrefix("."), flags & UInt32(UF_HIDDEN) == 0 else { continue }
+                guard !name.isEmpty, hidden || (!name.hasPrefix(".") && flags & UInt32(UF_HIDDEN) == 0) else { continue }
                 total += 1
                 guard out.count < limit else { continue }
                 var isDirectory = type == 2, isRegular = type == 1

@@ -58,6 +58,9 @@ final class FolderContentView: NSView, NSTableViewDataSource, NSTableViewDelegat
     /// Narrows the listing to names containing `text`, ignoring case.
     func filter(_ text: String) { model.filter(text) }
 
+    /// The files selected, in the order shown.
+    var chosen: [String] { table.selectedRowIndexes.filter { $0 < entries.count }.map { entries[$0].name } }
+
     private var selectedNames: Set<String> {
         Set(table.selectedRowIndexes.filter { $0 < entries.count }.map { entries[$0].name })
     }
