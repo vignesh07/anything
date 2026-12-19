@@ -745,6 +745,15 @@ enum UITest {
             check("scan: a folder, a pipe, a device and a dangling link named like photos are not photos",
                   marked.isDisjoint(with: ["album.jpg", "dirlink.jpg", "pipe.jpg", "zero.png", "dangling.heic"]))
             check("scan: the photo count matches the marks", scanned.photos == marked.count, "photos=\(scanned.photos)")
+            // A link's own size is the length of the path it holds, here far more than the one byte it leads to.
+            let sizes = Dictionary(scanned.entries.map { ($0.name, $0.size) }, uniquingKeysWith: { a, _ in a })
+            check("scan: a link to a file shows the file's size, not its own", sizes["a.JPG"] == 1 && sizes["link.jpg"] == 1 && scanned.entries.first { $0.name == "link.jpg" }?.isCloudOnly == false,
+                  "a.JPG \(sizes["a.JPG"] ?? -1) bytes, link.jpg \(sizes["link.jpg"] ?? -1)")
+            var onDisk = stat(), inCloud = stat()
+            onDisk.st_size = 5_000_000
+            inCloud.st_size = 7_000_000
+            inCloud.st_flags = UInt32(SF_DATALESS)
+            check("scan: and is in the cloud when that file is", DirectoryScanner.through(onDisk) == (5_000_000, false) && DirectoryScanner.through(inCloud) == (7_000_000, true))
             if let local = scanned.entries.first(where: { $0.name == "d.png" }) {
                 let cloud = local.markedCloudOnly()
                 check("scan: an entry can be marked cloud-only for tests", !local.isCloudOnly && cloud.isCloudOnly && cloud.isPhoto && cloud.name == "d.png")

@@ -85,6 +85,13 @@ enum DirectoryScanner {
         return false
     }
 
+    /// What a link shows of the regular file it leads to: that file's size, and whether its
+    /// contents are in the cloud. Apart from the scan so that a file kept in the cloud, which a
+    /// test cannot make, can still be put to it.
+    static func through(_ target: stat) -> (size: Int64, isCloudOnly: Bool) {
+        (Int64(target.st_size), target.st_flags & UInt32(SF_DATALESS) != 0)
+    }
+
     /// Milliseconds the last scan spent reading and sorting; for the timing pass only.
     static var lastTimings = (read: 0.0, sort: 0.0)
 
@@ -150,12 +157,16 @@ enum DirectoryScanner {
                 total += 1
                 guard out.count < limit else { continue }
                 var isDirectory = type == 2, isRegular = type == 1
+                var isCloudOnly = flags & UInt32(SF_DATALESS) != 0
                 if type == 5 {
                     // A symbolic link: it is a folder if what it points to is one.
                     var target = stat()
                     let found = fstatat(fd, name, &target, 0) == 0
                     isDirectory = found && (target.st_mode & S_IFMT) == S_IFDIR
                     isRegular = found && (target.st_mode & S_IFMT) == S_IFREG
+                    // A link to a file is shown as that file, and opening it opens that file. Its own
+                    // size is the length of a path, and its own flags say nothing of the cloud.
+                    if isRegular { (bytes, isCloudOnly) = through(target) }
                 }
                 // Only directories need their extension examined, and they are a small minority.
                 var isFolder = isDirectory
@@ -177,7 +188,7 @@ enum DirectoryScanner {
                 let isPhoto = photoName && isRegular
                 if isPhoto { photos += 1 }
                 out.append(DirEntry(name: name, isFolder: isFolder, size: bytes, modified: modified,
-                                    isCloudOnly: flags & UInt32(SF_DATALESS) != 0, isPhoto: isPhoto, slab: slab,
+                                    isCloudOnly: isCloudOnly, isPhoto: isPhoto, slab: slab,
                                     keyStart: keyStart, keyLength: slab.bytes.count - keyStart))
             }
         }
