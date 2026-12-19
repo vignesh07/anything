@@ -29,7 +29,7 @@ public enum Thumbnailer {
     /// Takes ownership of `fd`. With `embeddedOnly` the picture itself is never decoded: the reply is
     /// the preview the file carries, or `noEmbedded`. `queued` is told when the call starts and stops
     /// waiting for memory, so that a caller timing the decode does not count the wait against the file.
-    public static func make(fd: Int32, maxPixel: Int, embeddedOnly: Bool, queued: (Bool) -> Void = { _ in }) -> Result {
+    public static func make(fd: Int32, maxPixel: Int, embeddedOnly: Bool, develop: Bool = false, queued: (Bool) -> Void = { _ in }) -> Result {
         func ended(_ status: ThumbStatus, _ width: Int = 0, _ height: Int = 0) -> Result { (status, nil, width, height) }
         let file: MappedFile
         do {
@@ -68,16 +68,18 @@ public enum Thumbnailer {
                     return finish(.embedded, ImageSource.withoutBars(image, width: width, height: height), edge, width, height)
                 }
                 if raw {
-                    // The camera's own preview is used when it is large enough, so nothing is
-                    // developed, and no memory reserved, in the common case. A camera macOS cannot
-                    // develop, or a sensor too large to, still shows its preview.
-                    let preview = ImageSource.carriedPreview(source, edge: edge)
+                    // A thumbnail of a RAW file is the preview the camera stored, at whatever size
+                    // it is, and never the sensor data developed. Developing takes about two
+                    // gigabytes of memory a file, here several files at a time, for every file in
+                    // a folder nobody has opened: a folder of RAW files once took 6.5 GB in half
+                    // a minute this way and was still climbing. The file is developed when it is
+                    // opened and the preview is too small for the window, one file, by request.
+                    let preview = develop ? nil : ImageSource.carriedPreview(source, edge: edge)
+                    if let preview { return finish(.decoded, preview, edge, width, height) }
+                    // A RAW file with no preview at all has nothing else to show. One at a time.
                     let fits = stated != nil && w * h <= Raster.maxPixels
-                    if let preview, !fits || ImageSource.covers(preview, edge: edge, fullEdge: max(w, h)) {
-                        return finish(.decoded, preview, edge, width, height)
-                    }
                     guard fits else { return ended(stated == nil ? .failed : .tooLarge, width, height) }
-                    let cost = w * h * 4
+                    let cost = gate.whole
                     queued(true)
                     gate.enter(cost)
                     queued(false)
@@ -119,6 +121,9 @@ public final class DecodeGate {
     private var admitted = 0
 
     public init(budget: Int) { self.budget = budget }
+
+    /// A cost that fills the budget: whatever asks for it runs with nothing else beside it.
+    public var whole: Int { budget }
 
     public func enter(_ cost: Int) {
         condition.lock()

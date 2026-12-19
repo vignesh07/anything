@@ -2150,6 +2150,37 @@ enum UITest {
                 main { ImageContentView.showsInfo = wasShown }
             }
 
+            // --- Developing RAW: one file at a time for the whole app, and only the latest of those waiting
+            do {
+                let developer = main { RawDeveloper.shared }
+                var began: [String] = [], finishers: [(IOSurface?) -> Void] = [], outcomes: [String] = []
+                main {
+                    developer.testInstead = { url, _, finish in
+                        began.append(url.lastPathComponent)
+                        finishers.append(finish)
+                    }
+                }
+                func ask(_ name: String, wanted: Bool = true) {
+                    main { developer.ask(URL(fileURLWithPath: "/nowhere/\(name)"), edge: 3000, wanted: { wanted }) { surface, passed in
+                        outcomes.append("\(name) \(surface != nil ? "developed" : passed ? "passed over" : "failed")")
+                    } }
+                }
+                ask("one.nef")
+                ask("two.nef")
+                ask("three.nef")
+                ask("four.nef")
+                check("develop: one runs, and of those that came while it ran only the last is kept waiting",
+                      main { began == ["one.nef"] && outcomes == ["two.nef passed over", "three.nef passed over"] }, "began \(main { began }) outcomes \(main { outcomes })")
+                let surface = IOSurface(properties: [.width: 64, .height: 48, .bytesPerElement: 4, .pixelFormat: 0x4247_5241 as UInt32])
+                main { finishers[0](surface) }
+                check("develop: when it ends, the one waiting starts", wait { began == ["one.nef", "four.nef"] && outcomes.contains("one.nef developed") }, "began \(main { began })")
+                main { finishers[1](nil) }
+                check("develop: a file that cannot be developed says so, apart from one passed over", wait { outcomes.last == "four.nef failed" }, "outcomes \(main { outcomes })")
+                ask("unwanted.nef", wanted: false)
+                check("develop: a photo no longer on screen when its turn comes is not developed", wait { outcomes.last == "unwanted.nef passed over" } && main { began.count == 2 })
+                main { developer.testInstead = nil }
+            }
+
             // What the loader promises about window-size pictures, asked of it directly: a viewer's
             // are kept, one nobody named is not, and a viewer that goes leaves its own for the next.
             do {

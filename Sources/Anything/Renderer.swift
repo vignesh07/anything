@@ -152,6 +152,28 @@ final class Renderer {
 
     func proxy(onError: @escaping () -> Void) -> RendererXPC { Router(self, onError) }
 
+    // MARK: Developing RAW
+
+    /// Develops one RAW file, in the first thumbnail renderer and nowhere else: developing holds
+    /// about two gigabytes for as long as it runs and for some seconds after, and one process
+    /// doing it at a time is what keeps that from being multiplied. Always answers, on any thread.
+    func develop(_ file: FileHandle, maxPixel: Int, reply: @escaping (IOSurface?, Int, Int) -> Void) {
+        guard let member = thumbnailers.first else { return reply(nil, 0, 0) }
+        let answered = NSLock()
+        var done = false
+        func answer(_ surface: IOSurface?, _ width: Int, _ height: Int) {
+            answered.lock()
+            let first = !done
+            done = true
+            answered.unlock()
+            if first { reply(surface, width, height) }
+        }
+        let remote = connection(member).remoteObjectProxyWithErrorHandler { _ in answer(nil, 0, 0) } as! RendererXPC
+        remote.develop(file, maxPixel: maxPixel) { status, surface, width, height in
+            answer(status == ThumbStatus.decoded.rawValue ? validSurface(surface, maxEdge: maxPixel) : nil, width, height)
+        }
+    }
+
     // MARK: Thumbnails
 
     var thumbnailWorkerCount: Int { thumbnailers.count }
@@ -299,6 +321,12 @@ private final class Router: NSObject, RendererXPC {
         // A renderer that was never started, or has died, has nothing to close.
         guard member.connection != nil else { return }
         pool.remote(member, onError).close(Renderer.id(of: doc))
+    }
+
+    func develop(_ file: FileHandle, maxPixel: Int, reply: @escaping (Int, IOSurface?, Int, Int) -> Void) {
+        pool.develop(file, maxPixel: maxPixel) { surface, width, height in
+            reply(surface == nil ? ThumbStatus.failed.rawValue : ThumbStatus.decoded.rawValue, surface, width, height)
+        }
     }
 
     func probeSandbox(reply: @escaping ([String: Bool]) -> Void) {

@@ -14,14 +14,14 @@ enum SelfTest {
                 print("\(ok ? "PASS" : "FAIL")  \(name)\(detail.isEmpty ? "" : "  [\(detail)]")")
                 if !ok { failures += 1 }
             }
-            func wait<T>(_ name: String, _ body: (@escaping (T) -> Void) -> Void) -> T? {
+            func wait<T>(_ name: String, seconds: Double = 20, _ body: (@escaping (T) -> Void) -> Void) -> T? {
                 let done = DispatchSemaphore(value: 0)
                 var result: T?
                 body { value in
                     result = value
                     done.signal()
                 }
-                if done.wait(timeout: .now() + 20) == .timedOut { check(name, false, "no reply from renderer") }
+                if done.wait(timeout: .now() + seconds) == .timedOut { check(name, false, "no reply from renderer") }
                 return result
             }
             let proxy = DispatchQueue.main.sync { Renderer.shared.proxy }
@@ -203,14 +203,22 @@ enum SelfTest {
                 let smallEdge = validSurface(small?.surface, maxEdge: 320).map { max($0.width, $0.height) } ?? 0
                 check("raw \(name): the camera's preview is found from the bytes alone",
                       small?.status == ThumbStatus.embedded.rawValue && smallEdge >= 120 && (small?.width ?? 0) > 0 && (small?.height ?? 0) > 0, "status \(small?.status ?? -1), edge \(smallEdge)")
-                // Larger than any preview a camera stores at this size, so the sensor data is developed
-                // wherever macOS can develop it.
+                // A thumbnail, however large it is asked for, is the stored preview and never the file developed.
                 let large = thumbnail(url, 8192)
                 let largeEdge = validSurface(large?.surface, maxEdge: 8192).map { max($0.width, $0.height) } ?? 0
                 let stated = max(large?.width ?? 0, large?.height ?? 0)
-                check("raw \(name): shown at full size in the sandbox",
-                      large?.status == ThumbStatus.decoded.rawValue && largeEdge > 600 && largeEdge * 100 >= stated * 97,
+                check("raw \(name): its largest stored preview is found", large?.status == ThumbStatus.decoded.rawValue && largeEdge > 600,
                       "status \(large?.status ?? -1), edge \(largeEdge) of \(stated)")
+                // Developing is asked for by name, of one renderer, one file at a time.
+                let developed: (IOSurface?, Int, Int)? = (try? FileHandle(forReadingFrom: url)).flatMap { handle in
+                    wait("develop", seconds: 60) { reply in pool.develop(handle, maxPixel: 8192) { reply(($0, $1, $2)) } }
+                }
+                let developedEdge = (developed?.0).map { max($0.width, $0.height) } ?? 0
+                // macOS has no reading of the Samsung NX1's sensor data: its preview is what there is.
+                let cannot = name == "samsung.srw"
+                check("raw \(name): developed in the sandbox at full size" + (cannot ? ", or not at all for a camera macOS cannot develop" : ""),
+                      cannot ? developedEdge == 0 || developedEdge >= largeEdge : developedEdge > 600 && developedEdge * 100 >= stated * 97,
+                      "edge \(developedEdge) of \(stated)")
             }
 
             let fakeURL = tmp.appendingPathComponent("selftest-text.jpg")

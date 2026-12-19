@@ -14,6 +14,10 @@ let thumbnailWatch = DecodeWatch(limit: 5) {
     DispatchQueue.global().asyncAfter(deadline: .now() + 0.05) { exit(1) }
 }
 
+let developWatch = DecodeWatch(limit: 30) {
+    DispatchQueue.global().asyncAfter(deadline: .now() + 0.05) { exit(1) }
+}
+
 /// A thumbnail's answer can come from the decode or from the watch that gave up on it. Only the first is sent.
 final class ThumbnailReply {
     private var reply: ((Int, IOSurface?, Int, Int) -> Void)?
@@ -239,6 +243,22 @@ final class Session: NSObject, RendererXPC {
                 if waiting { thumbnailWatch.end(token) } else { token = thumbnailWatch.begin(expire) }
             }
             thumbnailWatch.end(token)
+            answer.send(made.status, made.surface, made.width, made.height)
+        }
+    }
+
+    func develop(_ file: FileHandle, maxPixel: Int, reply: @escaping (Int, IOSurface?, Int, Int) -> Void) {
+        let fd = dup(file.fileDescriptor)
+        let answer = ThumbnailReply(reply)
+        thumbnails.async {
+            // Developing is slow the first time a camera's data is met, so it is given longer
+            // than a thumbnail before the file is taken to be one built to stall.
+            let expire = { answer.send(.timedOut) }
+            var token = developWatch.begin(expire)
+            let made = Thumbnailer.make(fd: fd, maxPixel: maxPixel, embeddedOnly: false, develop: true) { waiting in
+                if waiting { developWatch.end(token) } else { token = developWatch.begin(expire) }
+            }
+            developWatch.end(token)
             answer.send(made.status, made.surface, made.width, made.height)
         }
     }

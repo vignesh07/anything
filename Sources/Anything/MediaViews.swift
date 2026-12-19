@@ -32,6 +32,57 @@ func makeScrollView(document: NSView) -> NSScrollView {
 
 /// Shows pixels decoded by the renderer. Starts with a screen-sized decode so
 /// even huge images appear at once, then asks for more detail as you zoom in.
+/// Develops camera RAW files for the viewer, one at a time for the whole app. Developing a file
+/// holds about two gigabytes in the process that does it, whatever size is asked for, and for a
+/// few seconds after: several at once, or one for every photo passed over, is how a folder of
+/// RAW files once ran a 24 GB machine out of memory. So one runs at a time, in one process, and
+/// of those waiting only the latest is kept: a photo already stepped past is not developed.
+final class RawDeveloper {
+    static let shared = RawDeveloper()
+    /// `done` is given the picture, or nil and whether that was for being passed over (true) or for failing (false).
+    private typealias Job = (url: URL, edge: Int, wanted: () -> Bool, done: (IOSurface?, Bool) -> Void)
+    private var running = false
+    private var waiting: Job?
+    /// Test support: how many were developed, and the most that ever ran together.
+    private(set) var testDeveloped = 0
+    private(set) var testDropped = 0
+    var testInstead: ((URL, Int, @escaping (IOSurface?) -> Void) -> Void)?
+
+    /// Main thread. `wanted` is asked again when the job's turn comes; `done` is always called, with nil if it was not developed.
+    func ask(_ url: URL, edge: Int, wanted: @escaping () -> Bool, done: @escaping (IOSurface?, Bool) -> Void) {
+        if let passed = waiting {
+            testDropped += 1
+            passed.done(nil, true)
+        }
+        waiting = (url, edge, wanted, done)
+        pump()
+    }
+
+    private func pump() {
+        guard !running, let job = waiting else { return }
+        waiting = nil
+        guard job.wanted() else {
+            testDropped += 1
+            job.done(nil, true)
+            return pump()
+        }
+        running = true
+        let finish: (IOSurface?) -> Void = { [weak self] surface in
+            DispatchQueue.main.async {
+                self?.running = false
+                if surface != nil { self?.testDeveloped += 1 }
+                job.done(surface, false)
+                self?.pump()
+            }
+        }
+        if let testInstead { return testInstead(job.url, job.edge, finish) }
+        DispatchQueue.global(qos: .userInitiated).async {
+            guard let handle = try? FileHandle(forReadingFrom: job.url) else { return finish(nil) }
+            Renderer.shared.develop(handle, maxPixel: job.edge) { surface, _, _ in finish(surface) }
+        }
+    }
+}
+
 final class ImageContentView: NSView {
     /// Zero while the photo is being shown from a picture already in hand and its file has not
     /// been opened yet. Stepping through photos shows each from memory and opens only the one
@@ -42,6 +93,12 @@ final class ImageContentView: NSView {
     private var turn = 0
     /// Called when something is wanted that only the opened document can give.
     var onNeedDocument: (() -> Void)?
+    /// The file, when it is camera RAW and has a place on disk. What is shown of it first is the
+    /// camera's stored preview; where that is too small for the window, the file is developed.
+    private var rawFile: URL?
+    private var developAsked = 0
+    private var developFailed = false
+    private(set) var testDeveloped = false
     private let status: (String) -> Void
     private let canvas = NSView()
     private let scroll: NSScrollView
@@ -154,6 +211,10 @@ final class ImageContentView: NSView {
         loaderLate = false
         lateCheck?.cancel()
         fitted = false
+        rawFile = nil
+        developAsked = 0
+        developFailed = false
+        testDeveloped = false
         factsAsked = false
         facts.pending = true
         facts.rows = []
@@ -167,8 +228,9 @@ final class ImageContentView: NSView {
     }
 
     /// The photo's file has been opened. What only the document can give is asked for now.
-    func attach(doc id: Int, width: Int, height: Int, bytes: Int64) {
+    func attach(doc id: Int, width: Int, height: Int, bytes: Int64, raw: URL? = nil) {
         doc = id
+        rawFile = raw
         fileBytes = bytes
         let stated = CGSize(width: max(1, width), height: max(1, height))
         if stated != pixels {
@@ -182,6 +244,9 @@ final class ImageContentView: NSView {
         if !facts.isHidden { loadFacts() }
         viewChanged()
     }
+
+    /// For a view made with its document already open.
+    func setRaw(_ url: URL?) { rawFile = url }
 
     var testHasDocument: Bool { doc != 0 }
     var testZoom: (magnification: CGFloat, x: CGFloat, y: CGFloat) {
@@ -321,11 +386,37 @@ final class ImageContentView: NSView {
     @objc private func viewChanged() {
         let m = scroll.magnification
         canvas.layer?.magnificationFilter = m >= 4 ? .nearest : .linear
-        status("\(Int(pixels.width)) × \(Int(pixels.height))  ·  \(Int((m * 100).rounded()))%")
+        let source = rawFile == nil ? "" : testDeveloped ? "  ·  developed from RAW" : "  ·  camera’s preview"
+        status("\(Int(pixels.width)) × \(Int(pixels.height))  ·  \(Int((m * 100).rounded()))%\(source)")
 
         let longest = max(pixels.width, pixels.height)
         let cap = min(Int(longest), Self.maxDecode)
         let needed = min(cap, Int(longest * m * (window?.backingScaleFactor ?? 2)))
+        if let rawFile, doc != 0, max(loaded, shownEdge) > 0 {
+            // The preview is up. It is all there is to ask of the document or the thumbnail
+            // renderers; anything sharper has to be developed.
+            let have = max(loaded, shownEdge)
+            guard have * 100 < min(needed, Int(longest)) * 97, needed > developAsked, !developFailed else { return }
+            let target = min(cap, max(needed * 3 / 2, 512)), asked = turn
+            developAsked = target
+            RawDeveloper.shared.ask(rawFile, edge: target, wanted: { [weak self] in self?.turn == asked && self?.window != nil }) { [weak self] surface, passedOver in
+                guard let self, self.turn == asked else { return }
+                guard let surface else {
+                    // Passed over for a later request, or could not be developed: the preview stays.
+                    // A file that could not be developed is not tried again each time the view moves.
+                    if passedOver { self.developAsked = 0 } else { self.developFailed = true }
+                    return
+                }
+                let edge = max(surface.width, surface.height)
+                guard edge > max(self.loaded, self.shownEdge) else { return }
+                self.loaded = edge
+                self.testDeveloped = true
+                self.canvas.layer?.contentsGravity = .resize
+                self.canvas.layer?.contents = surface
+                self.viewChanged()
+            }
+            return
+        }
         guard needed > max(loaded, requested) else { return }
         // At the size that fills the window the thumbnail renderers supply the picture; the
         // document is only asked when zooming in needs more than they were asked for.

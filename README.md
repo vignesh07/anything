@@ -25,7 +25,7 @@ the renderer, and the app tells you so and carries on.
 | Fonts (TTF, OTF, TTC, WOFF)            | A specimen sheet: name, alphabet, numerals and sample text |
 | Folders                                | A browser: folder tree on the left, the selected file on the right; type to filter; order by name, date, size or kind from the View menu or a column heading; ⌘P goes to any file under the folder by a few letters of its name; follows changes on disk |
 | Folders of photos                      | A grid of thumbnails, shown automatically (View ▸ Show Photo Folders as a Grid turns that off); Return opens a photo, ← → and Space step through the rest; ⌘I shows camera, lens, exposure and place; View ▸ Stack RAW + JPEG Pairs shows a RAW file and the JPEG of the same name as one photo |
-| Camera RAW (CR2, CR3, NEF, ARW, RAF, RW2, ORF, PEF, SRW, DNG) | The camera's own preview at once; the sensor data is developed when the preview is too small for the window |
+| Camera RAW (CR2, CR3, NEF, ARW, RAF, RW2, ORF, PEF, SRW, DNG) | The camera's own preview at once. The sensor data is developed only for the photo on screen, when its preview is too small for the window or it is zoomed into; the status bar says which is showing |
 | Property lists (binary and XML)        | The same collapsible tree as JSON |
 | ZIP, tar and ZIP containers (jar, apk, epub, ipa…) | Contents listing; double-click any item to open it in place, to any depth, with nothing extracted to disk |
 | Text, code, logs, JSON, CSV…           | Syntax highlighting for ~50 languages, line numbers, selection, copy, find |
@@ -147,6 +147,17 @@ the decoder alone on ten threads and no sandbox in the way:
 | Anything, full decodes: JPEG / NEF | 144 / 309 |
 | `qlmanage -t` (Quick Look, which keeps a cache of its own) | 34 |
 | `sips -Z` (which also encodes and writes each result) | 2 |
+
+Developing a RAW file is the one costly thing here. Measured on five makers'
+files, it holds 1.5 to 2.8 GB in the process doing it, whatever size is asked
+for, and gives most of it back about three seconds later. An earlier build
+developed RAW files for thumbnails, several at once in several processes: a
+folder of 660 real RAW files took 6.5 GB in 28 seconds and was still climbing
+when the test stopped it. Thumbnails are now always the stored preview, and one
+file is developed at a time, in one process, for the photo being looked at.
+The same three-minute run (`scripts/soak.sh`, scrolling, opening, stepping and
+zooming without pause) now peaks at 3.1 GB with the main thread never held up
+for more than 62 ms.
 
 Camera RAW was checked against one real file from each of Canon (CR2 and CR3),
 Nikon, Sony, Fujifilm, Panasonic, Olympus, Pentax, Leica, Samsung and an iPhone

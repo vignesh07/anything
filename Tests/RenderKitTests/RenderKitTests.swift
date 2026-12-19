@@ -1523,6 +1523,20 @@ final class ThumbnailTests: XCTestCase {
             XCTAssertEqual(doc.info.kind, "image", name)
             if camera { XCTAssertEqual(doc.info.typeName, "Camera RAW image", name) }
             XCTAssertGreaterThan(max(doc.info.pixelWidth ?? 0, doc.info.pixelHeight ?? 0), 600, name)
+            // A thumbnail of a RAW file is its stored preview and is never developed, however large
+            // it is asked for: developing takes gigabytes, and thumbnails are made by the dozen.
+            let asked = Thumbnailer.make(fd: Darwin.open(url.path, O_RDONLY), maxPixel: 8192, embeddedOnly: false)
+            XCTAssertEqual(asked.status, .decoded, name)
+            if name == "iphone.dng" {
+                let edge = asked.surface.map { max($0.width, $0.height) } ?? 0
+                XCTAssertEqual(edge, 852, "\(name): the preview it stores, not its 4032 pixels developed")
+                let developed = Thumbnailer.make(fd: Darwin.open(url.path, O_RDONLY), maxPixel: 8192, embeddedOnly: false, develop: true)
+                XCTAssertEqual(developed.status, .decoded, name)
+                XCTAssertEqual(developed.surface.map { max($0.width, $0.height) }, 4032, "\(name): developed when that is what was asked")
+                // An open document shows the preview too; the app asks for developing separately.
+                let whole = try XCTUnwrap(try Document(file: try MappedFile(fd: Darwin.open(url.path, O_RDONLY)), name: "").image(maxPixel: 8192), name)
+                XCTAssertEqual(max(whole.width, whole.height), 852, name)
+            }
             let facts = try XCTUnwrap(doc.photoInfo(), name)
             XCTAssertNotNil(facts.model, "\(name): a camera file names its camera")
             let shown = try XCTUnwrap(doc.image(maxPixel: 2048), name)

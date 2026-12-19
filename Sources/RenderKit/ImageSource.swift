@@ -86,12 +86,10 @@ enum ImageSource {
     /// when that is large enough, and is developed when it is not.
     static func picture(_ source: CGImageSource, edge: Int) -> CGImage? {
         guard isRAW(source) else { return developed(source, edge: edge) }
-        let preview = carriedPreview(source, edge: edge)
-        if let preview {
-            guard let size = pixelSize(source) else { return preview }
-            if covers(preview, edge: edge, fullEdge: max(size.width, size.height)) { return preview }
-        }
-        return developed(source, edge: edge) ?? preview
+        // The preview at whatever size it is: an open document does not develop a RAW file,
+        // which takes gigabytes for as long as it runs and a while after. The app asks for
+        // that separately, one file at a time (see `Thumbnailer.make(develop:)`).
+        return carriedPreview(source, edge: edge) ?? developed(source, edge: edge)
     }
 
     /// A stored preview with the bars taken off. Cameras store a 160 x 120 thumbnail whatever shape

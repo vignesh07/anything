@@ -921,6 +921,11 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTo
         return true
     }
 
+    /// Where a camera RAW file is, if this document is one and has a place of its own on disk.
+    private func rawPlace(_ info: DocInfo) -> URL? {
+        info.typeName == "Camera RAW image" && location.members.isEmpty ? url : nil
+    }
+
     /// Opens the file of a photo shown from memory without waiting for the pause.
     private func openNow() {
         guard let open = pendingOpen else { return }
@@ -1079,13 +1084,14 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTo
             // Already on screen from memory: the view is given its document and stays as it is.
             if let shown = content as? ImageContentView, let place,
                shown.isShowing(.init(folder: place.model.url, entry: place.model.entries[place.index])) {
-                shown.attach(doc: docID, width: info.pixelWidth ?? 1, height: info.pixelHeight ?? 1, bytes: info.size)
+                shown.attach(doc: docID, width: info.pixelWidth ?? 1, height: info.pixelHeight ?? 1, bytes: info.size, raw: rawPlace(info))
                 break
             }
             let view = ImageContentView(doc: docID, width: info.pixelWidth ?? 1, height: info.pixelHeight ?? 1, bytes: info.size,
                                         photo: place.map { .init(folder: $0.model.url, entry: $0.model.entries[$0.index]) },
                                         neighbours: place.map { photosAround($0.index, in: $0.model) } ?? [], status: status)
             if place != nil { view.onStep = { [weak self] direction in self?.stepPhoto(direction) } }
+            view.setRaw(rawPlace(info))
             install(view)
         case (.preview, "pdf"):
             install(PDFContentView(doc: docID, pageSizes: info.pageSizes ?? [], status: status))

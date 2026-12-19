@@ -61,6 +61,9 @@ public let thumbnailServiceNames = ["app.anything.Anything.Thumbnailer", "app.an
     /// the small preview the file carries, or nothing, without decoding the picture.
     /// reply: (ThumbStatus raw value, BGRA premultiplied sRGB surface, full width, full height after orientation)
     func thumbnail(_ file: FileHandle, maxPixel: Int, embeddedOnly: Bool, reply: @escaping (Int, IOSurface?, Int, Int) -> Void)
+    /// Stateless, like `thumbnail`, but develops a camera RAW file's sensor data where that would
+    /// give its stored preview. Costs about two gigabytes while it runs: the app asks one at a time.
+    func develop(_ file: FileHandle, maxPixel: Int, reply: @escaping (Int, IOSurface?, Int, Int) -> Void)
     func probeSandbox(reply: @escaping ([String: Bool]) -> Void)
     /// How many documents this connection holds open; lets tests prove nothing is leaked.
     func openCount(reply: @escaping (Int) -> Void)
