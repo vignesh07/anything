@@ -88,6 +88,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         if CommandLine.arguments.contains("--uitest") { return UITest.run() }
         if DocumentWindowController.all.isEmpty { showBrowser() }
         NSApp.activate(ignoringOtherApps: true)
+        Soak.start()
         // `-Go <letters>` on the command line opens the go-to-file field with them typed, to be looked at.
         if let typed = UserDefaults.standard.volatileDomain(forName: UserDefaults.argumentDomain)["Go"] as? String {
             DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
