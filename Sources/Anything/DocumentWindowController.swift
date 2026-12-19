@@ -21,7 +21,7 @@ enum FolderMode {
 
 /// One window per file. It opens the file read-only, passes the descriptor to
 /// the renderer, and from then on only ever displays what the renderer returns.
-final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSToolbarDelegate, NSMenuItemValidation, NSSearchFieldDelegate {
+final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSToolbarDelegate, NSMenuItemValidation, NSSearchFieldDelegate, NSDraggingDestination {
     static var all: [DocumentWindowController] = []
     private static let modeItem = NSToolbarItem.Identifier("mode")
     private static let searchItem = NSToolbarItem.Identifier("search")
@@ -55,6 +55,7 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTo
     private let container = NSView()
     private let statusLabel = NSTextField(labelWithString: "")
     private var content: NSView?
+    private var dropTarget: DropView?
     private let modeControl = NSSegmentedControl(
         labels: ["Preview", "Text", "Hex"], trackingMode: .selectOne, target: nil, action: nil)
     private let search = NSSearchToolbarItem(itemIdentifier: DocumentWindowController.searchItem)
@@ -99,6 +100,10 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTo
         window.toolbar = toolbar
 
         let root = DropView(frame: window.contentLayoutRect)
+        dropTarget = root
+        // The toolbar and the title bar are not inside the content view. Registered itself, the
+        // window is asked about a drag that no view of its own takes, and it asks its delegate.
+        window.registerForDraggedTypes([.fileURL])
         let bar = NSView()
         let divider = NSBox()
         divider.boxType = .separator
@@ -224,6 +229,7 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTo
 
     // Test support
     var testContent: NSView? { content }
+    var testDropTarget: DropView? { dropTarget }
     var testSidebar: FolderSidebar? { sidebar }
     var testAfterSend: (() -> Void)?
     var testCanGoBack: Bool { !backStack.isEmpty }
@@ -776,6 +782,23 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTo
         }
     }
 
+    // MARK: Drops outside the content view
+
+    func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation { dropTarget?.draggingEntered(sender) ?? [] }
+    func draggingExited(_ sender: NSDraggingInfo?) { dropTarget?.draggingExited(sender) }
+    func draggingEnded(_ sender: NSDraggingInfo) { dropTarget?.draggingEnded(sender) }
+    func performDragOperation(_ sender: NSDraggingInfo) -> Bool { dropTarget?.performDragOperation(sender) ?? false }
+
+    /// What the search field is typed into. A text view that can be typed in takes dropped files
+    /// for itself and types their paths; this one takes no drags, so the window is given them.
+    private let fieldEditor: NSTextView = {
+        let editor = UndroppableTextView()
+        editor.isFieldEditor = true
+        return editor
+    }()
+
+    func windowWillReturnFieldEditor(_ sender: NSWindow, to client: Any?) -> Any? { fieldEditor }
+
     // MARK: Window and toolbar
 
     func windowWillClose(_ notification: Notification) {
@@ -810,4 +833,8 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTo
         item.label = "View"
         return item
     }
+}
+
+private final class UndroppableTextView: NSTextView {
+    override var acceptableDragTypes: [NSPasteboard.PasteboardType] { [] }
 }

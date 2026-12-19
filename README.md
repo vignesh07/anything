@@ -29,7 +29,8 @@ the renderer, and the app tells you so and carries on.
 | Text, code, logs, JSON, CSV…           | Syntax highlighting for ~50 languages, line numbers, selection, copy, find |
 | Everything else                        | Identified by content, shown as hex               |
 
-Files open as tabs of one window (File ▸ Open Files in Tabs turns that off).
+Drop a file or folder anywhere on a window to open it. Files open as tabs of one
+window (File ▸ Open Files in Tabs turns that off).
 Each window keeps a history: Back ⌘[, Forward ⌘], Enclosing Folder ⌘↑.
 Any file can be switched to Text or Hex (⌘2, ⌘3). UTF-16 text and classic Mac
 line endings are converted for reading; Hex always shows the file's real bytes. Light and dark follow the

@@ -652,6 +652,86 @@ enum UITest {
             alone.forEach(shut)
             tabbed.prefix(1).forEach(shut)
 
+            // --- Drops: anywhere on a window, opened as File ▸ Open opens them
+            /// Every view in the window, title bar and toolbar included.
+            func everyView(_ c: DocumentWindowController) -> [NSView] {
+                var found: [NSView] = [], queue = [c.window?.contentView?.superview].compactMap { $0 }
+                while let view = queue.popLast() {
+                    found.append(view)
+                    queue += view.subviews
+                }
+                return found
+            }
+            /// A drag goes to the deepest view under it that registered for what it carries, so any of
+            /// these would keep a dropped file from the window. Finder offers a file under all these names.
+            func otherTakers(_ c: DocumentWindowController) -> [String] {
+                let carried: Set<NSPasteboard.PasteboardType> = [.fileURL, .URL, .string, NSPasteboard.PasteboardType("NSFilenamesPboardType"),
+                                                                 NSPasteboard.PasteboardType("public.item")]
+                return everyView(c).filter { !($0 is DropView) && !$0.isHiddenOrHasHiddenAncestor && !carried.isDisjoint(with: $0.registeredDraggedTypes) }
+                    .map { $0.className }
+            }
+            func shown(_ url: URL) -> [DocumentWindowController] {
+                let windows = { DocumentWindowController.all.filter { $0.url == url } }
+                return Thread.isMainThread ? windows() : main(windows)
+            }
+            // Markdown is shown in a text view, which is the kind of view that takes drops of its own when it can be typed in.
+            let dropHost = open(file("drop-host.md", "# Host\n"))
+            if let target = main({ dropHost.testDropTarget }), content(dropHost, MarkdownContentView.self) != nil {
+                check("drop: the root of the window takes file drags, and no view inside it takes any",
+                      main { target.registeredDraggedTypes.contains(.fileURL) && target === dropHost.window?.contentView && otherTakers(dropHost).isEmpty },
+                      "also registered: \(main { otherTakers(dropHost) })")
+                main { dropHost.focusSearch(nil) }
+                check("drop: nor does the search field while it is being typed in", main { otherTakers(dropHost).isEmpty },
+                      "registered: \(main { otherTakers(dropHost) })")
+                let dropA = file("drop-a.txt", "dropped first\n"), dropB = file("drop-b.txt", "dropped second\n")
+                let pair = main { TestDrag([dropA, dropB], over: dropHost.window) }
+                check("drop: files held over a window are accepted and the window is highlighted",
+                      main { target.draggingEntered(pair) == .copy && target.testHighlighted })
+                main { target.draggingExited(pair) }
+                check("drop: the highlight goes when the drag leaves", main { !target.testHighlighted })
+                let words = main { TestDrag([], text: "not a file", over: dropHost.window) }
+                check("drop: a drag that carries no file is refused",
+                      main { target.draggingEntered(words) == [] && !target.testHighlighted && !target.performDragOperation(words) })
+                let taken = main { () -> Bool in
+                    _ = target.draggingEntered(pair)
+                    return target.performDragOperation(pair)
+                }
+                check("drop: several files dropped together all open, as tabs of the window they were dropped on",
+                      taken && shown(dropA).count == 1 && shown(dropB).count == 1 && wait { dropHost.window?.tabbedWindows?.count == 3 }
+                          && content(shown(dropB)[0], TextRowsView.self) != nil && main { !target.testHighlighted },
+                      "taken=\(taken) tabs=\(main { dropHost.window?.tabbedWindows?.count ?? 0 })")
+                main { _ = target.performDragOperation(TestDrag([dropA], over: dropHost.window)) }
+                check("drop: a file that is already open is brought forward, not opened twice", shown(dropA).count == 1)
+                // A drop on the toolbar or the title bar comes by way of the window, which asks its delegate.
+                let dropFolder = tmp.appendingPathComponent("drop-folder")
+                try? FileManager.default.createDirectory(at: dropFolder, withIntermediateDirectories: true)
+                try? Data("inside".utf8).write(to: dropFolder.appendingPathComponent("inside.txt"))
+                let folderDrag = main { TestDrag([dropFolder], over: dropHost.window) }
+                let passedOn = main { () -> Bool in
+                    guard let window = dropHost.window, target.draggingEntered(folderDrag) == .copy, target.testHighlighted else { return false }
+                    let left = #selector(NSDraggingDestination.draggingExited(_:))
+                    if window.responds(to: left) { window.perform(left, with: folderDrag) }
+                    return !target.testHighlighted
+                }
+                check("drop: the window itself passes on what it is told of a drag", passedOn)
+                check("drop: a folder dropped on the toolbar opens as a browser",
+                      main { dropHost.draggingEntered(folderDrag) == .copy && target.testHighlighted && dropHost.performDragOperation(folderDrag) }
+                          && shown(dropFolder).count == 1 && content(shown(dropFolder)[0], FolderContentView.self) != nil
+                          && main { shown(dropFolder)[0].testSidebar != nil && !target.testHighlighted })
+                // With tabs turned off a drop opens a window of its own, as Open does then.
+                UserDefaults.standard.set(false, forKey: "OpenInTabs")
+                let dropC = file("drop-c.txt", "dropped alone\n")
+                main { _ = target.performDragOperation(TestDrag([dropC], over: dropHost.window)) }
+                check("drop: with Open Files in Tabs off, a dropped file gets a window of its own",
+                      shown(dropC).count == 1 && main { (shown(dropC)[0].window?.tabbedWindows?.count ?? 1) == 1 && dropHost.window?.tabbedWindows?.count == 4 },
+                      "tabs of the host: \(main { dropHost.window?.tabbedWindows?.count ?? 0 })")
+                if let tabsChoice { UserDefaults.standard.set(tabsChoice, forKey: "OpenInTabs") } else { UserDefaults.standard.removeObject(forKey: "OpenInTabs") }
+                for url in [dropA, dropB, dropC, dropFolder] { shown(url).forEach(shut) }
+            } else {
+                check("drop: a window to drop on", false)
+            }
+            shut(dropHost)
+
             // --- Folder: lists contents, folders first
             let folder = tmp.appendingPathComponent("ui-folder")
             try? FileManager.default.removeItem(at: folder)
@@ -1605,6 +1685,25 @@ enum UITest {
             check("html: no web view exists before consent", main { !(htmlDoc.testContent is WebContentView) })
             main { htmlDoc.renderOnce() }
             check("html: renders after consent", content(htmlDoc, WebContentView.self) != nil)
+            // The web engine would take a dropped file for itself and navigate to it.
+            if let page = content(htmlDoc, WebContentView.self), wait({ everyView(htmlDoc).contains { $0 is InertWebView } }) {
+                _ = page
+                check("drop: the web view takes no drags, so a drop over a page goes to the window",
+                      main { otherTakers(htmlDoc).isEmpty }, "registered: \(main { otherTakers(htmlDoc) })")
+                let onPage = file("drop-on-page.txt", "dropped on a page\n")
+                let drag = main { TestDrag([onPage], over: htmlDoc.window) }
+                let refused = main { () -> Bool in
+                    guard let web = everyView(htmlDoc).first(where: { $0 is InertWebView }) else { return false }
+                    return web.draggingEntered(drag) == [] && !web.performDragOperation(drag)
+                }
+                check("drop: handed one all the same, the web view refuses it", refused)
+                check("drop: a file dropped over a page opens beside it, and the page stays",
+                      main { htmlDoc.testDropTarget?.performDragOperation(drag) == true } && shown(onPage).count == 1
+                          && content(shown(onPage)[0], TextRowsView.self) != nil && main { htmlDoc.testContent is WebContentView })
+                shown(onPage).forEach(shut)
+            } else {
+                check("drop: a page to drop on", false)
+            }
             shut(htmlDoc)
             UserDefaults.standard.removeObject(forKey: "WebRendering")
 
@@ -1616,4 +1715,37 @@ enum UITest {
             exit(failures == 0 ? 0 : 1)
         }
     }
+}
+
+/// A drag as a view is told of one: file addresses on a pasteboard, held over a window. The
+/// pasteboard is a private one, so whatever the user is dragging or has copied is left alone.
+final class TestDrag: NSObject, NSDraggingInfo {
+    let draggingPasteboard = NSPasteboard.withUniqueName()
+    let draggingDestinationWindow: NSWindow?
+    let draggingSourceOperationMask: NSDragOperation = [.copy, .generic]
+    var draggingLocation: NSPoint { .zero }
+    var draggedImageLocation: NSPoint { .zero }
+    var draggedImage: NSImage? { nil }
+    var draggingSource: Any? { nil }
+    var draggingSequenceNumber: Int { 1 }
+    var draggingFormation = NSDraggingFormation.default
+    var animatesToDestination = false
+    var numberOfValidItemsForDrop = 0
+    var springLoadingHighlight: NSSpringLoadingHighlight { .none }
+
+    init(_ urls: [URL], text: String? = nil, over window: NSWindow?) {
+        draggingDestinationWindow = window
+        super.init()
+        draggingPasteboard.clearContents()
+        if !urls.isEmpty { draggingPasteboard.writeObjects(urls as [NSURL]) }
+        if let text { draggingPasteboard.setString(text, forType: .string) }
+    }
+
+    deinit { draggingPasteboard.releaseGlobally() }
+
+    func slideDraggedImage(to screenPoint: NSPoint) {}
+    func enumerateDraggingItems(options: NSDraggingItemEnumerationOptions, for view: NSView?, classes: [AnyClass],
+                                searchOptions: [NSPasteboard.ReadingOptionKey: Any],
+                                using block: @escaping (NSDraggingItem, Int, UnsafeMutablePointer<ObjCBool>) -> Void) {}
+    func resetSpringLoading() {}
 }

@@ -58,7 +58,7 @@ final class WebContentView: NSView, WKNavigationDelegate {
         config.mediaTypesRequiringUserActionForPlayback = .all
         config.allowsAirPlayForMediaPlayback = false
         config.userContentController.add(rules)
-        let view = WKWebView(frame: bounds, configuration: config)
+        let view = InertWebView(frame: bounds, configuration: config)
         view.autoresizingMask = [.width, .height]
         view.navigationDelegate = self
         view.allowsBackForwardNavigationGestures = false
@@ -110,4 +110,18 @@ final class WebContentView: NSView, WKNavigationDelegate {
         }
         decisionHandler(.cancel, preferences)
     }
+}
+
+/// A web view that takes no drops. Left to itself WebKit registers for files, and a file dropped
+/// on it is a navigation: the page would be replaced by the file, loaded by the web engine from a
+/// file address, and if that happened before the page's own load it would be the one navigation
+/// the delegate lets through. Not registered, a drop over the page goes to the window like any other.
+final class InertWebView: WKWebView {
+    override func registerForDraggedTypes(_ newTypes: [NSPasteboard.PasteboardType]) {}
+
+    // Even if something registered it, there is nothing here to drop on.
+    override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation { [] }
+    override func draggingUpdated(_ sender: NSDraggingInfo) -> NSDragOperation { [] }
+    override func prepareForDragOperation(_ sender: NSDraggingInfo) -> Bool { false }
+    override func performDragOperation(_ sender: NSDraggingInfo) -> Bool { false }
 }

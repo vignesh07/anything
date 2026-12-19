@@ -425,8 +425,12 @@ func surfaceShapeIsValid(format: UInt32, bytesPerElement: Int, planes: Int, widt
         && bytesPerRow >= width * 4 && allocation >= bytesPerRow * height
 }
 
-/// Accepts files dropped from Finder and opens each in its own window.
+/// Accepts files and folders dropped from Finder, and opens them as File ▸ Open does. It is the
+/// root of every window. A drag goes to the deepest view under it that registered for it, so
+/// nothing below this one may register: see `InertWebView` for the one that would.
 class DropView: NSView {
+    private let highlight = DropHighlight()
+
     override init(frame: NSRect) {
         super.init(frame: frame)
         registerForDraggedTypes([.fileURL])
@@ -434,14 +438,53 @@ class DropView: NSView {
 
     required init?(coder: NSCoder) { fatalError() }
 
-    override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation { .copy }
+    /// The files and folders a drag carries. Only their names are read here.
+    private func items(_ sender: NSDraggingInfo) -> [URL] {
+        let options: [NSPasteboard.ReadingOptionKey: Any] = [.urlReadingFileURLsOnly: true]
+        return sender.draggingPasteboard.readObjects(forClasses: [NSURL.self], options: options) as? [URL] ?? []
+    }
+
+    private func showHighlight(_ on: Bool) {
+        guard on != (highlight.superview != nil) else { return }
+        guard on else { return highlight.removeFromSuperview() }
+        highlight.frame = bounds
+        highlight.autoresizingMask = [.width, .height]
+        addSubview(highlight, positioned: .above, relativeTo: nil)
+    }
+
+    override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
+        guard !items(sender).isEmpty else { return [] }
+        showHighlight(true)
+        return .copy
+    }
+
+    override func draggingExited(_ sender: NSDraggingInfo?) { showHighlight(false) }
+
+    override func draggingEnded(_ sender: NSDraggingInfo) { showHighlight(false) }
 
     override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
-        let options: [NSPasteboard.ReadingOptionKey: Any] = [.urlReadingFileURLsOnly: true]
-        guard let urls = sender.draggingPasteboard.readObjects(forClasses: [NSURL.self], options: options) as? [URL],
-              !urls.isEmpty else { return false }
+        showHighlight(false)
+        let urls = items(sender)
+        guard !urls.isEmpty else { return false }
         (NSApp.delegate as? AppDelegate)?.open(urls)
         return true
+    }
+
+    // Test support
+    var testHighlighted: Bool { highlight.superview != nil }
+}
+
+/// The ring drawn inside a window while something that can be dropped is held over it.
+private final class DropHighlight: NSView {
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+    override func draw(_ dirtyRect: NSRect) {
+        NSColor.controlAccentColor.withAlphaComponent(0.08).setFill()
+        bounds.fill()
+        let ring = NSBezierPath(rect: bounds.insetBy(dx: 1.5, dy: 1.5))
+        ring.lineWidth = 3
+        NSColor.controlAccentColor.setStroke()
+        ring.stroke()
     }
 }
 
