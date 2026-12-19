@@ -29,6 +29,8 @@ public let thumbnailServiceNames = ["app.anything.Anything.Thumbnailer", "app.an
     func find(_ doc: Int, needle: Data, from: Int64, backwards: Bool, raw: Bool, reply: @escaping (Int64, Int, Int, Int) -> Void)
     /// reply: (BGRA premultiplied sRGB pixels, width, height, bytesPerRow)
     func image(_ doc: Int, maxPixel: Int, reply: @escaping (Data?, Int, Int, Int) -> Void)
+    /// reply: JSON-encoded PhotoInfo, or nil for a document that is not a picture
+    func photoInfo(_ doc: Int, reply: @escaping (Data?) -> Void)
     func pdfPage(_ doc: Int, page: Int, pixelWidth: Int, reply: @escaping (Data?, Int, Int, Int) -> Void)
     /// reply: (page text, Float32 boxes: x, y, width, height per UTF-16 unit, top-left origin, page points)
     func pdfText(_ doc: Int, page: Int, reply: @escaping (String?, Data?) -> Void)
@@ -69,6 +71,33 @@ public let thumbnailServiceNames = ["app.anything.Anything.Thumbnailer", "app.an
 /// How a thumbnail request ended. Only `decoded` and `embedded` come with a surface.
 public enum ThumbStatus: Int {
     case decoded, embedded, noEmbedded, notAnImage, tooLarge, failed, timedOut
+}
+
+/// What a picture says about how it was taken. Every field is the file's own claim: the app
+/// treats the strings as untrusted text and the numbers as untrusted numbers.
+public struct PhotoInfo: Codable, Equatable {
+    public var maker: String?
+    public var model: String?
+    public var lens: String?
+    public var software: String?
+    /// As written in the file, "2016:08:03 14:22:10".
+    public var taken: String?
+    /// Seconds.
+    public var exposure: Double?
+    public var aperture: Double?
+    public var iso: Int?
+    /// Millimetres, and the equivalent on 35 mm film where the camera gives it.
+    public var focalLength: Double?
+    public var focalLength35: Double?
+    public var flashFired: Bool?
+    public var profile: String?
+    public var bitsPerChannel: Int?
+    /// Degrees, positive north and east; metres above sea level.
+    public var latitude: Double?
+    public var longitude: Double?
+    public var altitude: Double?
+
+    public init() {}
 }
 
 public struct DocInfo: Codable {

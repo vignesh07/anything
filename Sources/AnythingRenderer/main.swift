@@ -131,6 +131,11 @@ final class Session: NSObject, RendererXPC {
         }
     }
 
+    func photoInfo(_ doc: Int, reply: @escaping (Data?) -> Void) {
+        guard let d = self.doc(doc) else { return reply(nil) }
+        work.async { reply(d.photoInfo().flatMap { try? JSONEncoder().encode($0) }) }
+    }
+
     func pdfPage(_ doc: Int, page: Int, pixelWidth: Int, reply: @escaping (Data?, Int, Int, Int) -> Void) {
         guard let d = self.doc(doc) else { return reply(nil, 0, 0, 0) }
         work.async {

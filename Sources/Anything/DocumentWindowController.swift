@@ -883,6 +883,12 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTo
         panel.beginSheetModal(for: window) { chosen($0 == .OK ? panel.url : nil) }
     }
 
+    /// Shows or hides the facts beside a photo, for this photo and every one after it.
+    @objc func togglePhotoInfo(_ sender: Any?) {
+        ImageContentView.showsInfo.toggle()
+        for controller in Self.all { (controller.content as? ImageContentView)?.setInfoShown(ImageContentView.showsInfo) }
+    }
+
     @objc func toggleSidebar(_ sender: Any?) {
         guard sidebar != nil, let width = sidebarWidth else { return showEnclosingFolder() }
         setSidebar(width: width.constant > 0 ? 0 : Self.sidebarPreferredWidth)
@@ -932,7 +938,7 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTo
             install(WebContentView(doc: docID, fileSize: info.size, svg: info.preview == "svg", status: status))
         case (.preview, "image"):
             let place = photoPlace()
-            let view = ImageContentView(doc: docID, width: info.pixelWidth ?? 1, height: info.pixelHeight ?? 1,
+            let view = ImageContentView(doc: docID, width: info.pixelWidth ?? 1, height: info.pixelHeight ?? 1, bytes: info.size,
                                         photo: place.map { .init(folder: $0.model.url, entry: $0.model.entries[$0.index]) },
                                         neighbours: place.map { photosAround($0.index, in: $0.model) } ?? [], status: status)
             if place != nil { view.onStep = { [weak self] direction in self?.stepPhoto(direction) } }
@@ -1026,6 +1032,9 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTo
         case #selector(goBack(_:)): return !backStack.isEmpty
         case #selector(goForward(_:)): return !forwardStack.isEmpty
         case #selector(goUp(_:)): return parentLocation != nil
+        case #selector(togglePhotoInfo(_:)):
+            item.title = ImageContentView.showsInfo ? "Hide Info" : "Show Info"
+            return content is ImageContentView
         case #selector(toggleSidebar(_:)):
             item.title = (sidebarWidth?.constant ?? 0) > 0 ? "Hide Sidebar" : "Show Sidebar"
             // A single file has no sidebar, and is given one by asking for it.

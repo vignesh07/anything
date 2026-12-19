@@ -348,6 +348,11 @@ private final class Router: NSObject, RendererXPC {
         remote.image(id, maxPixel: maxPixel, reply: reply)
     }
 
+    func photoInfo(_ doc: Int, reply: @escaping (Data?) -> Void) {
+        let (remote, id) = target(doc)
+        remote.photoInfo(id, reply: reply)
+    }
+
     func pdfPage(_ doc: Int, page: Int, pixelWidth: Int, reply: @escaping (Data?, Int, Int, Int) -> Void) {
         let (remote, id) = target(doc)
         remote.pdfPage(id, page: page, pixelWidth: pixelWidth, reply: reply)

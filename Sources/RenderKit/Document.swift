@@ -206,6 +206,52 @@ public final class Document {
         return Raster.image(imageSource, maxPixel: maxPixel)
     }
 
+    /// What the picture's metadata says. Only reads the file's directories: nothing is decoded.
+    public func photoInfo() -> PhotoInfo? {
+        guard let imageSource, let all = CGImageSourceCopyPropertiesAtIndex(imageSource, 0, nil) as? [CFString: Any] else { return nil }
+        let tiff = all[kCGImagePropertyTIFFDictionary] as? [CFString: Any] ?? [:]
+        let exif = all[kCGImagePropertyExifDictionary] as? [CFString: Any] ?? [:]
+        let aux = all[kCGImagePropertyExifAuxDictionary] as? [CFString: Any] ?? [:]
+        let gps = all[kCGImagePropertyGPSDictionary] as? [CFString: Any] ?? [:]
+        func text(_ value: Any?) -> String? {
+            guard let string = value as? String else { return nil }
+            let trimmed = string.trimmingCharacters(in: .whitespacesAndNewlines)
+            return trimmed.isEmpty ? nil : String(trimmed.prefix(200))
+        }
+        func number(_ value: Any?) -> Double? { Self.finite(value) }
+        func heading(_ value: Any?) -> String { (value as? String ?? "").trimmingCharacters(in: .whitespaces).uppercased() }
+        var info = PhotoInfo()
+        info.maker = text(tiff[kCGImagePropertyTIFFMake])
+        info.model = text(tiff[kCGImagePropertyTIFFModel])
+        info.software = text(tiff[kCGImagePropertyTIFFSoftware])
+        info.lens = text(exif[kCGImagePropertyExifLensModel]) ?? text(aux[kCGImagePropertyExifAuxLensModel])
+        info.taken = text(exif[kCGImagePropertyExifDateTimeOriginal]) ?? text(tiff[kCGImagePropertyTIFFDateTime])
+        info.exposure = number(exif[kCGImagePropertyExifExposureTime])
+        info.aperture = number(exif[kCGImagePropertyExifFNumber])
+        info.iso = ((exif[kCGImagePropertyExifISOSpeedRatings] as? [Any])?.first as? NSNumber)?.intValue
+        info.focalLength = number(exif[kCGImagePropertyExifFocalLength])
+        info.focalLength35 = number(exif[kCGImagePropertyExifFocalLenIn35mmFilm])
+        info.flashFired = (exif[kCGImagePropertyExifFlash] as? NSNumber).map { $0.intValue & 1 == 1 }
+        info.profile = text(all[kCGImagePropertyProfileName])
+        info.bitsPerChannel = (all[kCGImagePropertyDepth] as? NSNumber)?.intValue
+        if let latitude = number(gps[kCGImagePropertyGPSLatitude]), let longitude = number(gps[kCGImagePropertyGPSLongitude]) {
+            info.latitude = heading(gps[kCGImagePropertyGPSLatitudeRef]) == "S" ? -latitude : latitude
+            info.longitude = heading(gps[kCGImagePropertyGPSLongitudeRef]) == "W" ? -longitude : longitude
+        }
+        if let altitude = number(gps[kCGImagePropertyGPSAltitude]) {
+            info.altitude = (gps[kCGImagePropertyGPSAltitudeRef] as? NSNumber)?.intValue == 1 ? -altitude : altitude
+        }
+        return info
+    }
+
+    /// A number from a file's metadata, if it is one that can be sent. A rational of 0/0 or 1/0
+    /// comes through as not-a-number or infinity, which cannot be encoded: one such field would
+    /// lose the whole answer.
+    static func finite(_ value: Any?) -> Double? {
+        guard let double = (value as? NSNumber)?.doubleValue, double.isFinite else { return nil }
+        return double
+    }
+
     public func pdfPage(_ index: Int, pixelWidth: Int) -> Bitmap? {
         pdfLock.lock()
         defer { pdfLock.unlock() }

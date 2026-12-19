@@ -1769,6 +1769,83 @@ enum UITest {
             }
             shut(stepDoc)
 
+            // --- The facts beside a photo: read in the renderer, and believed only as far as they can be checked
+            do {
+                var hostile = PhotoInfo()
+                hostile.maker = "ACME"
+                hostile.model = "ACME\u{0}\u{1B}[31m Mark\u{202E}II\n\nevil" + String(repeating: "x", count: 500)
+                hostile.lens = "\u{200B}\u{7}"
+                hostile.taken = "not a date at all!!"
+                hostile.exposure = -1
+                hostile.aperture = .infinity
+                hostile.iso = -5
+                hostile.focalLength = 1e12
+                hostile.latitude = 400
+                hostile.longitude = 10
+                hostile.altitude = .nan
+                hostile.bitsPerChannel = 1 << 40
+                let cleaned = PhotoFacts.rows(hostile, width: 0, height: -3, bytes: -1)
+                let camera = cleaned.first { $0.label == "Camera" }?.value ?? ""
+                check("info: control and direction-reversing characters are taken out of a camera's name, and it is cut to length",
+                      camera.hasPrefix("ACME [31m MarkII evil") && camera.count == 64 && camera.unicodeScalars.allSatisfy { $0.value >= 32 && $0.value != 0x202E },
+                      camera.debugDescription)
+                check("info: numbers no camera could mean, and text that is only invisible, are left out", cleaned.map(\.label) == ["Camera"], "rows=\(cleaned.map(\.label))")
+                var plain = PhotoInfo()
+                plain.maker = "NIKON CORPORATION"
+                plain.model = "NIKON D3300"
+                plain.exposure = 0.004
+                plain.aperture = 2.8
+                plain.iso = 400
+                plain.focalLength = 35
+                plain.focalLength35 = 52
+                plain.latitude = -33.5
+                plain.longitude = -70.25
+                let shown = Dictionary(uniqueKeysWithValues: PhotoFacts.rows(plain, width: 6000, height: 4000, bytes: 7_573_322).map { ($0.label, $0.value) })
+                check("info: a camera is not named twice over", shown["Camera"] == "NIKON D3300", shown["Camera"] ?? "none")
+                check("info: exposure reads as photographers write it", shown["Exposure"] == "1/250 s  ·  ƒ/2.8  ·  ISO 400", shown["Exposure"] ?? "none")
+                check("info: focal length, size and place", shown["Focal length"] == "35 mm  (52 mm on 35 mm)" && shown["Size"] == "6000 × 4000  ·  24 MP"
+                      && shown["Place"] == "33.50000° S, 70.25000° W", "\(shown)")
+                check("info: long exposures are given in seconds", PhotoFacts.exposure(2.5) == "2.5 s" && PhotoFacts.exposure(30) == "30 s" && PhotoFacts.exposure(1.0 / 8000) == "1/8000 s")
+
+                let tagged = tmp.appendingPathComponent("ui-tagged.jpg")
+                if let ctx = CGContext(data: nil, width: 1200, height: 800, bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                                       bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue),
+                   let dest = CGImageDestinationCreateWithURL(tagged as CFURL, "public.jpeg" as CFString, 1, nil), let image = ctx.makeImage() {
+                    CGImageDestinationAddImage(dest, image, [
+                        kCGImagePropertyTIFFDictionary: [kCGImagePropertyTIFFMake: "ACME", kCGImagePropertyTIFFModel: "Mark II"],
+                        kCGImagePropertyExifDictionary: [kCGImagePropertyExifExposureTime: 0.004, kCGImagePropertyExifFNumber: 2.8, kCGImagePropertyExifISOSpeedRatings: [400]] as [CFString: Any],
+                    ] as CFDictionary)
+                    CGImageDestinationFinalize(dest)
+                }
+                let wasShown = main { ImageContentView.showsInfo }
+                main { ImageContentView.showsInfo = false }
+                let infoDoc = open(tagged)
+                if let picture = content(infoDoc, ImageContentView.self) {
+                    let item = NSMenuItem(title: "Show Info", action: #selector(DocumentWindowController.togglePhotoInfo(_:)), keyEquivalent: "i")
+                    check("info: hidden until asked for, and offered in the View menu", main { !picture.testInfoShown && infoDoc.validateMenuItem(item) && item.title == "Show Info" })
+                    main { infoDoc.togglePhotoInfo(nil) }
+                    check("info: shown, it lists what the photo says of itself",
+                          wait { picture.testInfoShown && picture.testFacts.contains { $0.label == "Camera" && $0.value == "ACME Mark II" }
+                              && picture.testFacts.contains { $0.label == "Exposure" && $0.value == "1/250 s  ·  ƒ/2.8  ·  ISO 400" }
+                              && picture.testFacts.contains { $0.label == "Size" && $0.value.hasPrefix("1200 × 800") } },
+                          "rows=\(main { picture.testFacts.map { "\($0.label)=\($0.value)" } })")
+                    check("info: the menu now offers to hide it, and the choice is kept for the next photo",
+                          main { infoDoc.validateMenuItem(item) && item.title == "Hide Info" && ImageContentView.showsInfo })
+                    main { infoDoc.togglePhotoInfo(nil) }
+                    check("info: hidden again", main { !picture.testInfoShown && !ImageContentView.showsInfo })
+                } else {
+                    check("info: the photo opens", false)
+                }
+                let notes = open(file("ui-info-notes.txt", "no picture here\n"))
+                if content(notes, TextRowsView.self) != nil {
+                    let item = NSMenuItem(title: "Show Info", action: #selector(DocumentWindowController.togglePhotoInfo(_:)), keyEquivalent: "i")
+                    check("info: not offered for a file that is not a picture", main { !notes.validateMenuItem(item) })
+                }
+                shut(notes)
+                shut(infoDoc)
+                main { ImageContentView.showsInfo = wasShown }
+            }
+
             // What the loader promises about window-size pictures, asked of it directly: a viewer's
             // are kept, one nobody named is not, and a viewer that goes leaves its own for the next.
             do {

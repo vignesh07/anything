@@ -57,9 +57,18 @@ final class ImageContentView: NSView {
     private var loaderLate = false
     private var lateCheck: DispatchWorkItem?
 
-    init(doc: Int, width: Int, height: Int, photo: ThumbnailLoader.File? = nil, neighbours: [ThumbnailLoader.File] = [],
+    /// The panel of facts about the picture, shown or not by a preference that every photo follows.
+    private let facts = PhotoInfoView()
+    private let fileBytes: Int64
+    static var showsInfo: Bool {
+        get { UserDefaults.standard.bool(forKey: "ShowPhotoInfo") }
+        set { UserDefaults.standard.set(newValue, forKey: "ShowPhotoInfo") }
+    }
+
+    init(doc: Int, width: Int, height: Int, bytes: Int64 = 0, photo: ThumbnailLoader.File? = nil, neighbours: [ThumbnailLoader.File] = [],
          status: @escaping (String) -> Void) {
         self.doc = doc
+        fileBytes = bytes
         self.status = status
         self.photo = photo
         self.neighbours = neighbours
@@ -70,9 +79,34 @@ final class ImageContentView: NSView {
         scroll = makeScrollView(document: canvas)
         super.init(frame: .zero)
         addSubview(scroll)
+        addSubview(facts)
+        facts.isHidden = !Self.showsInfo
         NotificationCenter.default.addObserver(
             self, selector: #selector(viewChanged), name: NSView.boundsDidChangeNotification, object: scroll.contentView)
+        if Self.showsInfo { loadFacts() }
     }
+
+    /// Asked for once, and only when the panel is to be seen. The picture never waits for it.
+    private var factsAsked = false
+    private func loadFacts() {
+        guard !factsAsked else { return }
+        factsAsked = true
+        let width = Int(pixels.width), height = Int(pixels.height), bytes = fileBytes
+        Renderer.shared.proxy.photoInfo(doc) { [weak self] data in
+            let info = data.flatMap { try? JSONDecoder().decode(PhotoInfo.self, from: $0) } ?? PhotoInfo()
+            let rows = PhotoFacts.rows(info, width: width, height: height, bytes: bytes)
+            DispatchQueue.main.async { self?.facts.rows = rows }
+        }
+    }
+
+    func setInfoShown(_ shown: Bool) {
+        facts.isHidden = !shown
+        if shown { loadFacts() }
+        needsLayout = true
+    }
+
+    var testFacts: [PhotoFacts.Row] { facts.rows }
+    var testInfoShown: Bool { !facts.isHidden }
 
     required init?(coder: NSCoder) { fatalError() }
 
@@ -162,14 +196,21 @@ final class ImageContentView: NSView {
         }
     }
 
+    /// The part of the view the picture has to itself.
+    private var stage: NSRect {
+        facts.isHidden || bounds.width < PhotoInfoView.width * 2 ? bounds
+            : NSRect(x: 0, y: 0, width: bounds.width - PhotoInfoView.width, height: bounds.height)
+    }
+
     private var fit: CGFloat {
-        guard bounds.width > 0, bounds.height > 0 else { return 1 }
-        return min(bounds.width / pixels.width, bounds.height / pixels.height)
+        guard stage.width > 0, stage.height > 0 else { return 1 }
+        return min(stage.width / pixels.width, stage.height / pixels.height)
     }
 
     override func layout() {
         super.layout()
-        scroll.frame = bounds
+        scroll.frame = stage
+        facts.frame = NSRect(x: stage.maxX, y: 0, width: bounds.width - stage.maxX, height: bounds.height)
         guard bounds.width > 0, bounds.height > 0 else { return }
         let wasFit = abs(scroll.magnification - scroll.minMagnification) < 0.0001
         scroll.minMagnification = min(fit, 1)

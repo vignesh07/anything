@@ -1523,6 +1523,8 @@ final class ThumbnailTests: XCTestCase {
             XCTAssertEqual(doc.info.kind, "image", name)
             if camera { XCTAssertEqual(doc.info.typeName, "Camera RAW image", name) }
             XCTAssertGreaterThan(max(doc.info.pixelWidth ?? 0, doc.info.pixelHeight ?? 0), 600, name)
+            let facts = try XCTUnwrap(doc.photoInfo(), name)
+            XCTAssertNotNil(facts.model, "\(name): a camera file names its camera")
             let shown = try XCTUnwrap(doc.image(maxPixel: 2048), name)
             XCTAssertGreaterThan(max(shown.width, shown.height), 600, name)
         }
@@ -1630,6 +1632,51 @@ final class ThumbnailTests: XCTestCase {
         let whole = tiffWithThumbnail(small, orientation: 6)
         for length in stride(from: 0, to: whole.count, by: 7) { XCTAssertNil(ImageSource.stub(whole.prefix(length) as CFData, noLargerThan: 320), "cut at \(length)") }
         XCTAssertNil(ImageSource.stub(small as CFData, noLargerThan: 320), "a plain JPEG has no directories to read")
+    }
+
+    func testAPhotosMetadataIsReadWithoutDecodingIt() throws {
+        let properties: [CFString: Any] = [
+            kCGImagePropertyTIFFDictionary: [kCGImagePropertyTIFFMake: "ACME", kCGImagePropertyTIFFModel: "ACME Mark II", kCGImagePropertyTIFFSoftware: "Firmware 1.2"],
+            kCGImagePropertyExifDictionary: [
+                kCGImagePropertyExifLensModel: "35mm F1.8", kCGImagePropertyExifDateTimeOriginal: "2026:03:04 05:06:07",
+                kCGImagePropertyExifExposureTime: 0.004, kCGImagePropertyExifFNumber: 2.8, kCGImagePropertyExifISOSpeedRatings: [400],
+                kCGImagePropertyExifFocalLength: 35.0, kCGImagePropertyExifFocalLenIn35mmFilm: 52, kCGImagePropertyExifFlash: 1,
+            ] as [CFString: Any],
+            kCGImagePropertyGPSDictionary: [
+                kCGImagePropertyGPSLatitude: 33.5, kCGImagePropertyGPSLatitudeRef: "S", kCGImagePropertyGPSLongitude: 70.25,
+                kCGImagePropertyGPSLongitudeRef: "W", kCGImagePropertyGPSAltitude: 520.0, kCGImagePropertyGPSAltitudeRef: 0,
+            ] as [CFString: Any],
+        ]
+        let doc = try Document(file: MappedFile(copying: try picture("public.jpeg", 800, 600, properties)), name: "shot.jpg")
+        let info = try XCTUnwrap(doc.photoInfo())
+        XCTAssertEqual([info.maker, info.model, info.lens, info.software, info.taken], ["ACME", "ACME Mark II", "35mm F1.8", "Firmware 1.2", "2026:03:04 05:06:07"])
+        XCTAssertEqual(info.exposure ?? 0, 0.004, accuracy: 0.0001)
+        XCTAssertEqual(info.aperture ?? 0, 2.8, accuracy: 0.01)
+        XCTAssertEqual(info.iso, 400)
+        XCTAssertEqual(info.focalLength ?? 0, 35, accuracy: 0.01)
+        XCTAssertEqual(info.focalLength35 ?? 0, 52, accuracy: 0.01)
+        XCTAssertEqual(info.flashFired, true)
+        XCTAssertEqual(info.latitude ?? 0, -33.5, accuracy: 0.0001, "south is negative")
+        XCTAssertEqual(info.longitude ?? 0, -70.25, accuracy: 0.0001, "west is negative")
+        XCTAssertEqual(info.altitude ?? 0, 520, accuracy: 0.01)
+        // A rational with nothing under the line is infinity or not a number, and neither can be
+        // encoded: left in, one such field would cost the whole answer. ImageIO will not write
+        // one into a test file, so the filter is asked directly.
+        XCTAssertNil(Document.finite(NSNumber(value: Double.nan)))
+        XCTAssertNil(Document.finite(NSNumber(value: Double.infinity)))
+        XCTAssertNil(Document.finite(NSNumber(value: -Double.infinity)))
+        XCTAssertNil(Document.finite("12"))
+        XCTAssertNil(Document.finite(nil))
+        XCTAssertEqual(Document.finite(NSNumber(value: 2.8)), 2.8)
+        var unsendable = PhotoInfo()
+        unsendable.aperture = .nan
+        XCTAssertNil(try? JSONEncoder().encode(unsendable), "which is why it matters")
+        // A picture that says nothing has an answer with nothing in it; a file that is no picture has no answer.
+        let bare = try XCTUnwrap(Document(file: MappedFile(copying: try picture("public.png", 64, 64)), name: "bare.png").photoInfo())
+        XCTAssertNil(bare.model)
+        XCTAssertNil(bare.exposure)
+        XCTAssertNil(bare.latitude)
+        XCTAssertNil(try Document(file: MappedFile(copying: Data("just text\n".utf8)), name: "notes.txt").photoInfo())
     }
 
     func testOnlyCameraFormatsAreDecoded() {
