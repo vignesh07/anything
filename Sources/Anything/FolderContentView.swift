@@ -1,19 +1,18 @@
 import AppKit
 
-/// A folder's contents. Only names, sizes and dates are read, by the app itself;
+/// A folder's contents as a list. Only names, sizes and dates are read, by the app itself;
 /// no file is opened until you double-click it, and then it goes to the renderer
-/// like any other.
+/// like any other. The entries belong to a `FolderModel`, which outlives this view.
 final class FolderContentView: NSView, NSTableViewDataSource, NSTableViewDelegate {
-    private let folder: URL
+    private let model: FolderModel
     /// Set when this listing is part of a browser: opening an item shows it in the same window.
     var onOpen: ((URL) -> Void)?
+    /// The rows in the table: `model.entries` as of the last reload. The table holds its selection
+    /// as row numbers, so the rows it was made over are needed to carry it across a change by name.
     private var entries: [DirEntry] = []
-    private var all: [DirEntry] = []
-    private var total = 0
-    private var query = ""
     private let status: (String) -> Void
-    private var watcher: DispatchSourceFileSystemObject?
-    private var rescanPending = false
+    /// The model's saved scroll position is still to be applied, which needs a laid-out table.
+    private var restorePending = false
     private let table = NSTableView()
     private let scroll = NSScrollView()
     private let dates: DateFormatter = {
@@ -25,8 +24,8 @@ final class FolderContentView: NSView, NSTableViewDataSource, NSTableViewDelegat
 
     private let sizes = ByteCountFormatter()
 
-    init(url: URL, status: @escaping (String) -> Void) {
-        folder = url
+    init(model: FolderModel, status: @escaping (String) -> Void) {
+        self.model = model
         self.status = status
         super.init(frame: .zero)
         sizes.countStyle = .file
@@ -49,69 +48,64 @@ final class FolderContentView: NSView, NSTableViewDataSource, NSTableViewDelegat
         scroll.hasVerticalScroller = true
         scroll.autohidesScrollers = true
         addSubview(scroll)
-        status("Reading…")
-        rescan()
-        watch()
-    }
-
-    deinit { watcher?.cancel() }
-
-    private func rescan() {
-        let url = folder
-        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            let (list, total) = DirectoryScanner.scan(url)
-            DispatchQueue.main.async {
-                guard let self else { return }
-                self.all = list
-                self.total = total
-                self.apply()
-            }
-        }
-    }
-
-    /// Keeps the listing current as files are added, removed or renamed, without polling:
-    /// the kernel reports changes to the folder, and bursts are folded into one re-read.
-    private func watch() {
-        let fd = open(folder.path, O_EVTONLY)
-        guard fd >= 0 else { return }
-        let source = DispatchSource.makeFileSystemObjectSource(fileDescriptor: fd, eventMask: [.write, .rename, .delete, .extend], queue: .main)
-        source.setEventHandler { [weak self] in
-            guard let self, !self.rescanPending else { return }
-            self.rescanPending = true
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self] in
-                self?.rescanPending = false
-                self?.rescan()
-            }
-        }
-        source.setCancelHandler { close(fd) }
-        source.resume()
-        watcher = source
+        model.onChange = { [weak self] in self?.reload() }
+        if model.isLoaded { reload() } else { status("Reading…") }
     }
 
     /// Narrows the listing to names containing `text`, ignoring case.
-    func filter(_ text: String) {
-        guard text != query else { return }
-        // Typing one more character can only narrow the result, so search what is already shown.
-        let narrowing = !query.isEmpty && text.hasPrefix(query)
-        query = text
-        apply(from: narrowing ? entries : all)
+    func filter(_ text: String) { model.filter(text) }
+
+    private var selectedNames: Set<String> {
+        Set(table.selectedRowIndexes.filter { $0 < entries.count }.map { entries[$0].name })
     }
 
-    private func apply(from source: [DirEntry]? = nil) {
-        let selected = Set(table.selectedRowIndexes.filter { $0 < entries.count }.map { entries[$0].name })
-        if query.isEmpty {
-            entries = all
-        } else {
-            entries = DirectoryScanner.filter(source ?? all, query: query)
-        }
+    private func select(_ names: Set<String>) {
+        guard !names.isEmpty else { return }
+        table.selectRowIndexes(IndexSet(entries.indices.filter { names.contains(entries[$0].name) }), byExtendingSelection: false)
+    }
+
+    private func reload() {
+        let selected = selectedNames
+        entries = model.entries
         table.reloadData()
         // Keep the selection on the same files across a refresh.
-        if !selected.isEmpty {
-            table.selectRowIndexes(IndexSet(entries.indices.filter { selected.contains(entries[$0].name) }), byExtendingSelection: false)
-        }
-        let more = total > all.count ? "  ·  showing the first \(grouped(all.count))" : ""
+        select(selected)
+        let total = model.total, query = model.query
+        let more = total > model.all.count ? "  ·  showing the first \(grouped(model.all.count))" : ""
         let count = query.isEmpty ? "\(grouped(total)) \(total == 1 ? "item" : "items")" : "\(grouped(entries.count)) of \(grouped(total)) match “\(query)”"
         status("\(count)\(more)  ·  Double-click to open")
+    }
+
+    // MARK: Position kept in the model
+
+    private var rowPitch: CGFloat { table.rowHeight + table.intercellSpacing.height }
+    /// Where the clip view sits when the list is scrolled to its very top.
+    private var restingY: CGFloat { -scroll.contentView.contentInsets.top }
+
+    /// The row at the top edge, as a fraction: the model's measure of a scroll position.
+    private var top: Double { max(0, Double((scroll.contentView.bounds.minY - restingY) / rowPitch)) }
+
+    private func scroll(toTop top: Double) {
+        let clip = scroll.contentView
+        let wanted = NSRect(origin: NSPoint(x: clip.bounds.minX, y: restingY + CGFloat(top) * rowPitch), size: clip.bounds.size)
+        // The folder may have shrunk since the position was saved; the clip view knows its limits.
+        clip.scroll(to: clip.constrainBoundsRect(wanted).origin)
+        scroll.reflectScrolledClipView(clip)
+    }
+
+    override func viewDidMoveToSuperview() {
+        super.viewDidMoveToSuperview()
+        guard superview != nil else { return }
+        select(model.selectedNames)
+        restorePending = model.top > 0
+    }
+
+    override func viewWillMove(toSuperview newSuperview: NSView?) {
+        super.viewWillMove(toSuperview: newSuperview)
+        // Leaving: note where the listing was, for whichever view shows this folder next.
+        guard newSuperview == nil, superview != nil else { return }
+        model.selectedNames = selectedNames
+        if !restorePending { model.top = top }
     }
 
     required init?(coder: NSCoder) { fatalError() }
@@ -122,12 +116,17 @@ final class FolderContentView: NSView, NSTableViewDataSource, NSTableViewDelegat
     override func layout() {
         super.layout()
         scroll.frame = bounds
+        if restorePending, bounds.height > 0 {
+            restorePending = false
+            scroll.layoutSubtreeIfNeeded()
+            scroll(toTop: model.top)
+        }
     }
 
     @objc private func openSelected() {
         let rows = table.clickedRow >= 0 && !table.selectedRowIndexes.contains(table.clickedRow)
             ? IndexSet(integer: table.clickedRow) : table.selectedRowIndexes
-        let urls = rows.filter { $0 < entries.count }.map { folder.appendingPathComponent(entries[$0].name) }
+        let urls = rows.filter { $0 < entries.count }.map { model.url.appendingPathComponent(entries[$0].name) }
         if urls.count == 1, let onOpen { return onOpen(urls[0]) }
         if !urls.isEmpty { (NSApp.delegate as? AppDelegate)?.open(Array(urls.prefix(20))) }
     }
@@ -189,4 +188,20 @@ final class FolderContentView: NSView, NSTableViewDataSource, NSTableViewDelegat
     // Test support
     var testNames: [String] { entries.map(\.name) }
     var testFolders: [String] { entries.filter(\.isFolder).map(\.name) }
+    var testModel: FolderModel { model }
+    var testSelectedNames: [String] { table.selectedRowIndexes.filter { $0 < entries.count }.map { entries[$0].name } }
+    var testTopRow: Int { Int(top) }
+    /// The row drawn just beneath the column headers, found by position on screen rather than
+    /// from the scroll offset, so it can check that offset.
+    var testRowUnderHeader: Int {
+        let header = table.headerView?.frame.height ?? 0
+        return table.row(at: table.convert(NSPoint(x: 40, y: bounds.maxY - header - 8), from: self))
+    }
+
+    func testSelect(_ names: Set<String>) {
+        table.deselectAll(nil)
+        select(names)
+    }
+
+    func testScroll(toRow row: Int) { scroll(toTop: Double(row)) }
 }

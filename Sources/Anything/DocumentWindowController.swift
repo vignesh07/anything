@@ -14,6 +14,11 @@ enum Mode: Int {
     case preview, text, hex
 }
 
+/// How a folder is shown: as a list of names, or as a grid of thumbnails.
+enum FolderMode {
+    case list, grid
+}
+
 /// One window per file. It opens the file read-only, passes the descriptor to
 /// the renderer, and from then on only ever displays what the renderer returns.
 final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSToolbarDelegate, NSMenuItemValidation, NSSearchFieldDelegate {
@@ -190,6 +195,14 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTo
     var testAfterSend: (() -> Void)?
     var testCanGoBack: Bool { !backStack.isEmpty }
     var testKeptCount: Int { kept.count }
+    var testFolderModel: FolderModel? { folderModel }
+    var testSearchText: String { search.searchField.stringValue }
+
+    /// Puts text in the search field and reports it as typing does.
+    func testType(_ text: String) {
+        search.searchField.stringValue = text
+        controlTextDidChange(Notification(name: NSControl.textDidChangeNotification, object: search.searchField))
+    }
 
     /// Closes the documents kept open for quick return, so a test can count what is truly in use.
     func testDropKept() {
@@ -292,18 +305,47 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTo
         }
     }
 
+    /// The folder most recently listed in this window. It outlives its view while a file from
+    /// that folder is on screen, so going back shows the listing at once, as it was left.
+    private var folderModel: FolderModel?
+
     private func showFolder() {
         // A folder is listed by the app; nothing in it is opened until asked for.
         // The first folder opened becomes the root of a browser: tree on the left, selection on the right.
         if sidebar == nil { attachSidebar(root: url) }
-        let status: (String) -> Void = { [weak self] in self?.statusLabel.stringValue = $0 }
-        let listing = FolderContentView(url: url, status: status)
-        listing.onOpen = { [weak self] target in self?.navigate(to: target) }
-        install(listing)
         window?.subtitle = "Folder"
         showTier(web: false)
         modeControl.selectedSegment = -1
         for i in 0..<3 { modeControl.setEnabled(false, forSegment: i) }
+        let model: FolderModel
+        // Compared as paths: the same folder reached by Up carries a trailing slash, and by Back none.
+        let returning = folderModel?.url.path == url.path
+        if returning, let known = folderModel {
+            model = known
+            // It heard about names coming and going while it was out of sight, but not about a
+            // file that only grew or was rewritten. What it has is shown now; this corrects it.
+            model.rescan()
+        } else {
+            model = FolderModel(url: url)
+            folderModel = model
+            statusLabel.stringValue = "Reading…"
+        }
+        let gen = generation
+        // The model holds this until its folder has been read, so it must not hold the model in turn:
+        // a read that never returns would otherwise keep both alive after the window moved on.
+        model.whenLoaded { [weak self, weak model] in
+            guard let self, let model, gen == self.generation else { return }
+            if returning {
+                // The listing comes back narrowed as it was, so the field must say by what.
+                self.search.searchField.stringValue = model.query
+            } else {
+                // Anything typed while a slow folder was being read applies to it now.
+                model.filter(self.search.searchField.stringValue)
+            }
+            let listing = FolderContentView(model: model) { [weak self] in self?.statusLabel.stringValue = $0 }
+            listing.onOpen = { [weak self] target in self?.navigate(to: target) }
+            self.install(listing)
+        }
     }
 
     private func showCloudPrompt(bytes: Int64) {
@@ -630,6 +672,7 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTo
         if docID != 0 { Renderer.shared.proxy.close(docID) }
         kept.forEach { Renderer.shared.proxy.close($0.id) }
         kept = []
+        folderModel = nil
         NotificationCenter.default.removeObserver(self)
         Self.all.removeAll { $0 === self }
     }

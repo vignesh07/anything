@@ -392,6 +392,213 @@ enum UITest {
             }
             shut(folderDoc)
 
+            // --- Photos are marked by name during the scan, and only regular files can be photos
+            let shots = tmp.appendingPathComponent("ui-shots")
+            try? FileManager.default.removeItem(at: shots)
+            try? FileManager.default.createDirectory(at: shots.appendingPathComponent("album.jpg"), withIntermediateDirectories: true)
+            let longName = String(repeating: "n", count: 251) + ".jpg"
+            let photoNames = ["a.JPG", "b.jpeg", "c.HeIc", "d.png", "e.cr3", "año.jpg", "f.tiff", "g.Rw2", longName]
+            // Near misses and hostile names: no extension, a longer or shorter one, a trailing space,
+            // a control character that differs from "2" only in the bit that case-folding sets,
+            // full-width letters, and a bare extension with nothing before the dot (hidden anyway).
+            let otherNames = ["notes.txt", "jpg", "x.jpgx", "x.jp", "y.jpg ", "z.cr\u{12}", "ｗ.ｊｐｇ", "v.jpg.txt", ".jpg", ".heic"]
+            for name in photoNames + otherNames { try? Data("x".utf8).write(to: shots.appendingPathComponent(name)) }
+            // Links are photos only when they lead to a regular file.
+            try? FileManager.default.createSymbolicLink(at: shots.appendingPathComponent("link.jpg"), withDestinationURL: shots.appendingPathComponent("a.JPG"))
+            try? FileManager.default.createSymbolicLink(at: shots.appendingPathComponent("dirlink.jpg"), withDestinationURL: shots.appendingPathComponent("album.jpg"))
+            try? FileManager.default.createSymbolicLink(atPath: shots.appendingPathComponent("zero.png").path, withDestinationPath: "/dev/zero")
+            try? FileManager.default.createSymbolicLink(atPath: shots.appendingPathComponent("dangling.heic").path, withDestinationPath: "/nowhere/at/all.heic")
+            let madePipe = mkfifo(shots.appendingPathComponent("pipe.jpg").path, 0o600) == 0
+            check("scan: fixture has a pipe named like a photo", madePipe)
+            let scanned = DirectoryScanner.scan(shots)
+            let marked = Set(scanned.entries.filter(\.isPhoto).map(\.name))
+            check("scan: every entry is listed, hidden ones aside", scanned.entries.count == photoNames.count + otherNames.count - 2 + 6,
+                  "count=\(scanned.entries.count)")
+            check("scan: photos are marked by extension, in any case and any script", marked == Set(photoNames + ["link.jpg"]),
+                  "extra=\(marked.subtracting(photoNames + ["link.jpg"]).sorted()) missing=\(Set(photoNames + ["link.jpg"]).subtracting(marked).sorted().map { $0.prefix(20) })")
+            check("scan: a folder, a pipe, a device and a dangling link named like photos are not photos",
+                  marked.isDisjoint(with: ["album.jpg", "dirlink.jpg", "pipe.jpg", "zero.png", "dangling.heic"]))
+            check("scan: the photo count matches the marks", scanned.photos == marked.count, "photos=\(scanned.photos)")
+            if let local = scanned.entries.first(where: { $0.name == "d.png" }) {
+                let cloud = local.markedCloudOnly()
+                check("scan: an entry can be marked cloud-only for tests", !local.isCloudOnly && cloud.isCloudOnly && cloud.isPhoto && cloud.name == "d.png")
+            } else {
+                check("scan: d.png is listed", false)
+            }
+
+            // --- Folder model: one reading of a folder, whatever shows it
+            let previousChoice = UserDefaults.standard.object(forKey: "GridForPhotoFolders")
+            UserDefaults.standard.removeObject(forKey: "GridForPhotoFolders")
+            let mixed = tmp.appendingPathComponent("ui-model")
+            try? FileManager.default.removeItem(at: mixed)
+            for sub in ["one", "two", "three.png"] { try? FileManager.default.createDirectory(at: mixed.appendingPathComponent(sub), withIntermediateDirectories: true) }
+            for i in 0..<4 {
+                try? Data("p".utf8).write(to: mixed.appendingPathComponent("photo \(i).jpg"))
+                try? Data("t".utf8).write(to: mixed.appendingPathComponent("text \(i).txt"))
+            }
+            var ready = 0, emptyAtFirst = false
+            let model = main { () -> FolderModel in
+                let m = FolderModel(url: mixed)
+                m.whenLoaded { ready += 1 }
+                emptyAtFirst = !m.isLoaded && ready == 0 && m.entries.isEmpty
+                return m
+            }
+            check("model: nothing is reported before the folder is read", emptyAtFirst)
+            check("model: whenLoaded runs once the first read lands", wait { model.isLoaded } && main { ready } == 1)
+            main { model.whenLoaded { ready += 1 } }
+            check("model: whenLoaded runs at once on a model already read", main { ready } == 2)
+            check("model: counts items and photos", main { model.total == 11 && model.entries.count == 11 && model.photoCount == 4 },
+                  "total=\(main { model.total }) photos=\(main { model.photoCount })")
+            check("model: eight files, half of them photos, suggest the grid; folders do not count", main { model.suggestedMode == .grid })
+            main { FolderModel.opensPhotoFoldersAsGrid = false }
+            check("model: the grid is never suggested once the preference is off", main { model.suggestedMode == .list })
+            main { FolderModel.opensPhotoFoldersAsGrid = true }
+            var changes = 0
+            main { model.onChange = { changes += 1 } }
+            main { model.filter("PHOTO") }
+            check("model: filtering narrows what is shown and says so once",
+                  main { model.entries.map(\.name) == (0..<4).map { "photo \($0).jpg" } && model.all.count == 11 && changes == 1 })
+            check("model: counts describe the whole folder, not the filter", main { model.photoCount == 4 && model.total == 11 && model.suggestedMode == .grid })
+            main { model.filter("") }
+            // Fewer than eight files: too few to call it a photo folder, even when every file is one.
+            try? FileManager.default.removeItem(at: mixed.appendingPathComponent("text 0.txt"))
+            check("model: follows the folder, and seven files suggest a list", wait(seconds: 5) { model.total == 10 && model.suggestedMode == .list })
+            for name in ["text 0.txt", "text 4.txt"] { try? Data("t".utf8).write(to: mixed.appendingPathComponent(name)) }
+            check("model: photos in the minority suggest a list", wait(seconds: 5) { model.total == 12 && model.photoCount == 4 } && main { model.suggestedMode == .list })
+            try? Data("p".utf8).write(to: mixed.appendingPathComponent("photo 4.HEIC"))
+            check("model: back to half, the grid again", wait(seconds: 5) { model.photoCount == 5 && model.suggestedMode == .grid })
+            // A read that finds the same listing must not disturb whatever is showing it.
+            usleep(400_000)
+            var (scans, seen) = main { (model.testScans, model.testChanges) }
+            main {
+                changes = 0
+                model.rescan()
+            }
+            check("model: a re-read that finds nothing new changes nothing",
+                  wait { model.testScans > scans } && main { model.testChanges == seen && changes == 0 })
+            // Rewriting a file in place sends the folder no event; the next read still notices.
+            try? Data("a much longer text".utf8).write(to: mixed.appendingPathComponent("text 1.txt"))
+            (scans, seen) = main { (model.testScans, model.testChanges) }
+            main { model.rescan() }
+            check("model: a re-read picks up a file that grew",
+                  wait { model.testScans > scans } && main { model.testChanges == seen + 1 && model.entries.first { $0.name == "text 1.txt" }?.size == 18 })
+            // Several requests while one read is running fold into one more, and all of them land.
+            scans = main { model.testScans }
+            main { for _ in 0..<5 { model.rescan() } }
+            usleep(600_000)
+            check("model: overlapping re-reads run one at a time", main { model.testScans } == scans + 2, "ran \(main { model.testScans } - scans)")
+            let missing = main { FolderModel(url: tmp.appendingPathComponent("ui-no-such-folder")) }
+            check("model: a folder that cannot be read is empty, not an error",
+                  wait { missing.isLoaded } && main { missing.entries.isEmpty && missing.total == 0 && missing.suggestedMode == .list })
+            if let previousChoice { UserDefaults.standard.set(previousChoice, forKey: "GridForPhotoFolders") } else { UserDefaults.standard.removeObject(forKey: "GridForPhotoFolders") }
+
+            // --- The window keeps the model of the folder it last listed: coming back restores the listing
+            final class Released { weak var model: FolderModel? }
+            let released = Released()
+            let many = tmp.appendingPathComponent("ui-kept")
+            try? FileManager.default.removeItem(at: many)
+            try? FileManager.default.createDirectory(at: many.appendingPathComponent("sub"), withIntermediateDirectories: true)
+            try? Data("inner\n".utf8).write(to: many.appendingPathComponent("sub/inner.txt"))
+            try? Data("other\n".utf8).write(to: many.appendingPathComponent("sub/other.txt"))
+            for i in 1...300 { try? Data("file \(i)\n".utf8).write(to: many.appendingPathComponent(String(format: "item %03d.txt", i))) }
+            let keptDoc = open(many)
+            // In its own scope, so that nothing here still holds the model when the window lets it go.
+            listing: do {
+                guard let list = content(keptDoc, FolderContentView.self), wait({ list.testNames.count == 301 }) else {
+                    check("kept: view loads", false)
+                    break listing
+                }
+                let model = main { list.testModel }
+                released.model = model
+                check("kept: the list shows the window's model", main { keptDoc.testFolderModel === model })
+                var atRest = false
+                main {
+                    keptDoc.window?.layoutIfNeeded()
+                    atRest = list.testTopRow == 0 && list.testRowUnderHeader == 0
+                    list.testScroll(toRow: 180)
+                    list.testSelect(["item 185.txt", "item 190.txt"])
+                }
+                check("kept: a new listing starts at the top", atRest)
+                check("kept: the list scrolls", main { list.testTopRow == 180 && list.testRowUnderHeader == 180 },
+                      "top=\(main { list.testTopRow }) on screen=\(main { list.testRowUnderHeader })")
+                main { keptDoc.navigate(to: many.appendingPathComponent("item 185.txt")) }
+                check("kept: a file opens in place of the list", content(keptDoc, TextRowsView.self) != nil)
+                check("kept: the model stays with the window while a file is shown", main { keptDoc.testFolderModel === model })
+                // While the list is away: one file arrives, and one is rewritten in place.
+                try? Data("new\n".utf8).write(to: many.appendingPathComponent("item 999.txt"))
+                try? Data("rewritten, and longer than before\n".utf8).write(to: many.appendingPathComponent("item 190.txt"))
+                main { keptDoc.goBack(nil) }
+                guard let again = content(keptDoc, FolderContentView.self) else {
+                    check("kept: Back returns to a list", false)
+                    break listing
+                }
+                check("kept: Back builds a new list over the same model", again !== list && main { again.testModel === model && keptDoc.testFolderModel === model })
+                check("kept: the scroll position comes back", wait { again.testTopRow == 180 && again.testRowUnderHeader == 180 },
+                      "top=\(main { again.testTopRow }) on screen=\(main { again.testRowUnderHeader })")
+                check("kept: the selection comes back", main { again.testSelectedNames } == ["item 185.txt", "item 190.txt"], "selected=\(main { again.testSelectedNames })")
+                check("kept: a file added while the list was away is in it", wait(seconds: 5) { again.testNames.contains("item 999.txt") })
+                check("kept: a file rewritten while the list was away shows its new size",
+                      wait(seconds: 5) { model.entries.first { $0.name == "item 190.txt" }?.size == 34 })
+                check("kept: the refresh on return leaves scroll and selection alone",
+                      main { again.testTopRow == 180 && again.testSelectedNames == ["item 185.txt", "item 190.txt"] })
+                // A filter is part of where the listing was left.
+                main { again.filter("item 29") }
+                check("kept: filter narrows", main { again.testNames.count } == 10)
+                main { keptDoc.navigate(to: many.appendingPathComponent("item 295.txt")) }
+                check("kept: the search field is cleared for the file", content(keptDoc, TextRowsView.self) != nil && main { keptDoc.testSearchText.isEmpty })
+                main { keptDoc.goUp(nil) }
+                if let filtered = content(keptDoc, FolderContentView.self) {
+                    check("kept: Up returns to the filtered list, and the field says what it is filtered by",
+                          main { filtered.testNames.count == 10 && keptDoc.testSearchText == "item 29" },
+                          "rows=\(main { filtered.testNames.count }) field=\(main { keptDoc.testSearchText })")
+                    main { filtered.filter("") }
+                    check("kept: clearing the filter restores the listing", main { filtered.testNames.count } == 302)
+                } else {
+                    check("kept: Up returns to a list", false)
+                }
+                // What was saved may no longer fit: the folder shrank, or a selected file is gone.
+                main { keptDoc.navigate(to: many.appendingPathComponent("item 001.txt")) }
+                check("kept: another file opens", content(keptDoc, TextRowsView.self) != nil)
+                main {
+                    model.top = 1_000_000
+                    model.selectedNames = ["item 300.txt", "no longer here.txt"]
+                    keptDoc.goBack(nil)
+                }
+                if let last = content(keptDoc, FolderContentView.self) {
+                    check("kept: a saved position past the end lands on the last rows, and a vanished selection is dropped",
+                          wait { last.testTopRow > 250 && last.testTopRow < 302 && last.testRowUnderHeader > 250 } && main { last.testSelectedNames } == ["item 300.txt"],
+                          "top=\(main { last.testTopRow }) selected=\(main { last.testSelectedNames })")
+                } else {
+                    check("kept: Back returns to a list again", false)
+                }
+            }
+            // Another folder takes the window: the first folder's model, and its watch on the disk, go.
+            main {
+                keptDoc.navigate(to: many.appendingPathComponent("sub"))
+                // Typed at once, before the new folder can have been read.
+                keptDoc.testType("INN")
+            }
+            // The list on screen until the new folder has been read is still the old one.
+            var inner: FolderContentView?
+            _ = wait { inner = keptDoc.testContent as? FolderContentView; return inner?.testModel.url.lastPathComponent == "sub" }
+            if let inner {
+                check("kept: text typed while a folder was being read filters it when it arrives",
+                      main { inner.testNames == ["inner.txt"] && keptDoc.testSearchText == "INN" }, "names=\(main { inner.testNames })")
+                main { keptDoc.testType("") }
+                check("kept: clearing the field lists the whole folder", main { inner.testNames } == ["inner.txt", "other.txt"])
+                check("kept: another folder gets its own model", main { keptDoc.testFolderModel === inner.testModel })
+                check("kept: the model of the folder left behind is released", wait { released.model == nil })
+            } else {
+                check("kept: the other folder is listed", false)
+            }
+            // The folder vanishes while one of its files is on screen: going back must say so, not crash.
+            main { keptDoc.navigate(to: many.appendingPathComponent("sub/inner.txt")) }
+            check("kept: a file in the other folder opens", content(keptDoc, TextRowsView.self) != nil)
+            try? FileManager.default.removeItem(at: many)
+            main { keptDoc.goBack(nil) }
+            check("kept: going back to a folder that was deleted shows a message", content(keptDoc, MessageView.self) != nil)
+            shut(keptDoc)
+
             // --- Archives: look inside, and inside what is inside, without extracting anything
             let nested = makeZip([("deep.txt", Data("deep inside\n".utf8))])
             let zipURL = tmp.appendingPathComponent("ui.zip")

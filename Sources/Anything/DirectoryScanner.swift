@@ -16,10 +16,19 @@ struct DirEntry {
     let modified: Date?
     /// In the cloud and not on this Mac: opening it would start a download.
     let isCloudOnly: Bool
+    /// A file whose name ends like a picture's. Only a hint about what to ask the renderer for:
+    /// the name is never trusted, and the renderer decides from the bytes.
+    let isPhoto: Bool
     /// Where this name's lower-cased ASCII bytes sit in the slab; length 0 if the name is not pure ASCII.
     fileprivate let slab: NameSlab
     fileprivate let keyStart: Int
     fileprivate let keyLength: Int
+
+    /// Test support: this entry as it would be if its contents were in the cloud.
+    func markedCloudOnly() -> DirEntry {
+        DirEntry(name: name, isFolder: isFolder, size: size, modified: modified, isCloudOnly: true, isPhoto: isPhoto,
+                 slab: slab, keyStart: keyStart, keyLength: keyLength)
+    }
 }
 
 /// Reads a folder with `getattrlistbulk`, which returns hundreds of entries per
@@ -52,12 +61,37 @@ enum DirectoryScanner {
         "action", "wdgt", "mdimporter", "driver", "dext", "systemextension", "xcframework", "lpdf", "imovielibrary",
     ]
 
+    /// The extensions that mark a file as a photo, each packed into one integer: lower-case
+    /// bytes, first character in the highest byte. All are three or four characters long.
+    private static let photoExtensions: Set<UInt32> = Set([
+        "jpg", "jpeg", "heic", "heif", "png", "tif", "tiff", "gif", "webp", "avif",
+        "dng", "cr2", "cr3", "nef", "arw", "orf", "raf", "rw2", "pef", "srw",
+    ].map { $0.utf8.reduce(0) { $0 << 8 | UInt32($1) } })
+
+    /// Whether a name ends in a dot and a photo extension, in any case, with something before the
+    /// dot. Works on the bytes the kernel returned, so it costs the scan no allocation and treats
+    /// names in any script alike.
+    @inline(__always)
+    private static func hasPhotoExtension(_ name: UnsafeBufferPointer<UInt8>) -> Bool {
+        let n = name.count
+        for length in 3...4 where n > length + 1 && name[n - length - 1] == 0x2E {
+            var packed: UInt32 = 0
+            for i in (n - length)..<n {
+                let b = name[i]
+                packed = packed << 8 | UInt32(b >= 0x41 && b <= 0x5A ? b | 0x20 : b)
+            }
+            if photoExtensions.contains(packed) { return true }
+        }
+        return false
+    }
+
     /// Milliseconds the last scan spent reading and sorting; for the timing pass only.
     static var lastTimings = (read: 0.0, sort: 0.0)
 
-    static func scan(_ url: URL, limit: Int = 1_000_000) -> (entries: [DirEntry], total: Int) {
+    /// `photos` counts the returned entries that are photos.
+    static func scan(_ url: URL, limit: Int = 1_000_000) -> (entries: [DirEntry], total: Int, photos: Int) {
         let fd = open(url.path, O_RDONLY | O_DIRECTORY)
-        guard fd >= 0 else { return ([], 0) }
+        guard fd >= 0 else { return ([], 0, 0) }
         defer { close(fd) }
         var request = attrlist()
         request.bitmapcount = UInt16(ATTR_BIT_MAP_COUNT)
@@ -68,7 +102,7 @@ enum DirectoryScanner {
         let buffer = UnsafeMutableRawPointer.allocate(byteCount: capacity, alignment: 8)
         defer { buffer.deallocate() }
         var out: [DirEntry] = []
-        var total = 0
+        var total = 0, photos = 0
         let began = Date()
         let slab = NameSlab()
         while true {
@@ -86,12 +120,14 @@ enum DirectoryScanner {
                 f += MemoryLayout<attribute_set_t>.size
                 var name = "", type: UInt32 = 0, flags: UInt32 = 0, bytes: Int64 = 0
                 var modified: Date?
+                var photoName = false
                 if got.commonattr & attrgroup_t(ATTR_CMN_NAME) != 0 {
                     let ref = f.loadUnaligned(as: attrreference_t.self)
                     let start = f + Int(ref.attr_dataoffset)
                     if start >= p, start + Int(ref.attr_length) <= p + length, ref.attr_length > 0 {
                         let raw = UnsafeBufferPointer(start: start.assumingMemoryBound(to: UInt8.self), count: Int(ref.attr_length) - 1)
                         name = String(decoding: raw, as: UTF8.self)
+                        photoName = hasPhotoExtension(raw)
                     }
                     f += MemoryLayout<attrreference_t>.size
                 }
@@ -113,11 +149,13 @@ enum DirectoryScanner {
                 guard !name.isEmpty, !name.hasPrefix("."), flags & UInt32(UF_HIDDEN) == 0 else { continue }
                 total += 1
                 guard out.count < limit else { continue }
-                var isDirectory = type == 2
+                var isDirectory = type == 2, isRegular = type == 1
                 if type == 5 {
                     // A symbolic link: it is a folder if what it points to is one.
                     var target = stat()
-                    isDirectory = fstatat(fd, name, &target, 0) == 0 && (target.st_mode & S_IFMT) == S_IFDIR
+                    let found = fstatat(fd, name, &target, 0) == 0
+                    isDirectory = found && (target.st_mode & S_IFMT) == S_IFDIR
+                    isRegular = found && (target.st_mode & S_IFMT) == S_IFREG
                 }
                 // Only directories need their extension examined, and they are a small minority.
                 var isFolder = isDirectory
@@ -134,8 +172,12 @@ enum DirectoryScanner {
                     slab.bytes.append(b >= 0x41 && b <= 0x5A ? b | 0x20 : b)
                 }
                 if !ascii { slab.bytes.removeSubrange(keyStart...) }
+                // Only a regular file, or a link to one, can be a photo: a pipe, a device or a
+                // folder called "x.jpg" is never offered to a renderer.
+                let isPhoto = photoName && isRegular
+                if isPhoto { photos += 1 }
                 out.append(DirEntry(name: name, isFolder: isFolder, size: bytes, modified: modified,
-                                    isCloudOnly: flags & UInt32(SF_DATALESS) != 0, slab: slab,
+                                    isCloudOnly: flags & UInt32(SF_DATALESS) != 0, isPhoto: isPhoto, slab: slab,
                                     keyStart: keyStart, keyLength: slab.bytes.count - keyStart))
             }
         }
@@ -155,7 +197,7 @@ enum DirectoryScanner {
         }
         out = order.map { out[Int($0)] }
         lastTimings = (readDone.timeIntervalSince(began) * 1000, Date().timeIntervalSince(readDone) * 1000)
-        return (out, total)
+        return (out, total, photos)
     }
 
     /// Finder-style ordering: case-insensitive, with runs of digits compared as numbers.
