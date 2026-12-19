@@ -1468,6 +1468,33 @@ enum UITest {
             check("cache: surfaces held stay within 256 MB, the oldest going first",
                   kept.bytes <= 256_000_000 && kept.bytes > 200_000_000 && !has(100) && has(179),
                   "holding \(byteString(Int64(kept.bytes)))")
+            if CommandLine.arguments.contains("--uitest-perf") {
+                // What showing a grid costs the main thread when the cache is full. Pictures stop at 256 MB, which is
+                // a few thousand; answers with no picture are free to keep and stop at 100,000.
+                var made = 0
+                for goal in [3_000, 10_000, 30_000, 100_000] {
+                    main {
+                        while loader.testHeld.entries < goal, made < 200_000 {
+                            made += 1
+                            _ = loader.testAnswer(.init(file: .init(path: "/nowhere/none \(made).jpg", size: 1, modified: 0), tier: 320), embeddedOnly: true,
+                                                  status: ThumbStatus.noEmbedded.rawValue, surface: nil, width: 4000, height: 3000)
+                        }
+                    }
+                    // The first call is the one a grid makes: nothing about the cache is warm for it.
+                    let (entries, first, best) = main { () -> (Int, Double, Double) in
+                        var first = 0.0, best = Double.infinity
+                        for run in 0..<20 {
+                            let t = CACurrentMediaTime()
+                            loader.resume()
+                            let took = (CACurrentMediaTime() - t) * 1000
+                            if run == 0 { first = took }
+                            best = min(best, took)
+                        }
+                        return (loader.testHeld.entries, first, best)
+                    }
+                    print(String(format: "PERF  resume the thumbnail loader, as each grid does on appearing, with %d answers kept: %.3f ms the first time, %.3f ms at best", entries, first, best))
+                }
+            }
             if let savedCell { UserDefaults.standard.set(savedCell, forKey: "GridCellSize") } else { UserDefaults.standard.removeObject(forKey: "GridCellSize") }
             if let savedGrid { UserDefaults.standard.set(savedGrid, forKey: "GridForPhotoFolders") } else { UserDefaults.standard.removeObject(forKey: "GridForPhotoFolders") }
 
