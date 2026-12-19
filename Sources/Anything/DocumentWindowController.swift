@@ -568,7 +568,7 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTo
 
     /// A window with nothing open: the invitation to open something, beside the places opened lately.
     private func showStart() {
-        let button = NSButton(title: "Open…", target: NSApp.delegate, action: #selector(AppDelegate.openDocument(_:)))
+        let button = NSButton(title: "Open a File…", target: NSApp.delegate, action: #selector(AppDelegate.openDocument(_:)))
         button.bezelStyle = .rounded
         button.controlSize = .large
         button.keyEquivalent = "\r"
@@ -577,7 +577,7 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTo
         browse.controlSize = .large
         install(MessageView(
             symbol: "square.and.arrow.down.on.square", title: "Drop anything here",
-            detail: "Any file, any size. It is read in a sandbox that has no network and no access to your disk.",
+            detail: "Any file, any size. It is read in a sandbox that has no network and no access to your disk.\nOpen one file, or browse your folders from here.",
             buttons: [button, browse]))
         window?.subtitle = ""
         statusLabel.stringValue = ""

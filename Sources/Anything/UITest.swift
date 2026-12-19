@@ -1945,6 +1945,17 @@ enum UITest {
                     check("commands: a right-click on an open file's window offers its commands", main { wingDoc.testContentMenuTitles } == ["Reveal in Finder", "Copy Path"])
                     shut(wingDoc)
                 }
+                // Launching with nowhere to go back to, but with a folder allowed, starts in that folder.
+                main { RecentPlaces.all = [] }
+                let first = main { RecentPlaces.roots.first?.name ?? "none" }
+                let started = main { () -> DocumentWindowController? in
+                    app?.showBrowser()
+                    return DocumentWindowController.all.last
+                }
+                check("browse: with a folder allowed and nothing to return to, launching starts in that folder, with its tree",
+                      wait { started?.isStart == false && started?.url.lastPathComponent == first && started?.testSidebar?.isTree == true } && main { asked.count == 2 },
+                      "at \(main { started?.url.lastPathComponent ?? "nothing" }), allowed \(first), asked \(main { asked })")
+                if let started { shut(started) }
                 main {
                     app?.testListable = nil
                     app?.testAnswer = nil

@@ -104,6 +104,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
             show(wanted == given || given == "/" || wanted.hasPrefix(given + "/") ? folder : url, nil)
         }
         if let testAnswer { return chosen(testAnswer(panel)) }
+        // Said first, in the app's own words: the panel that follows is the system's and looks
+        // exactly like the one for opening a file, which is not what was asked for.
+        let name = folder.path == "/" ? "this Mac" : folder.path == Self.home.path ? "your home folder" : "“\(folder.lastPathComponent)”"
+        let alert = NSAlert()
+        alert.icon = NSImage(systemSymbolName: "folder.badge.questionmark", accessibilityDescription: nil)
+        alert.messageText = "Let Anything browse \(name)?"
+        alert.informativeText = "Anything is sandboxed, so it can only look inside folders you allow. macOS will show you \(name) next: click Allow there, without choosing anything else. "
+            + "You will not be asked again for anything inside it, and File ▸ Open Recent ▸ Clear Menu takes the permission back."
+        alert.addButton(withTitle: "Continue")
+        alert.addButton(withTitle: "Cancel")
+        guard alert.runModal() == .alertFirstButtonReturn else { return }
         panel.begin { chosen($0 == .OK ? panel.url : nil) }
     }
 
@@ -274,7 +285,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
     func showBrowser(patience: TimeInterval = 3) {
         let browser = DocumentWindowController(url: nil)
         browser.showWindow(nil)
-        if reopensLastLocation, let last = RecentPlaces.all.first { browser.reopen(last, patience: patience) }
+        if reopensLastLocation, let last = RecentPlaces.all.first { return browser.reopen(last, patience: patience) }
+        // With nowhere to go back to but a folder the user has allowed, start there: a browser, not an invitation.
+        if let root = RecentPlaces.roots.first { browse(URL(fileURLWithPath: root.path, isDirectory: true)) }
     }
 
     /// Runs live checks in both processes and shows what each can and cannot reach.
