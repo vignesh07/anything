@@ -34,6 +34,8 @@ func quit() {
     usleep(400_000)
 }
 
+var listed = Set<CGWindowID>()
+var complained = false
 /// The largest ordinary window belonging to any of these processes.
 func window(of pids: Set<pid_t>) -> (id: CGWindowID, bounds: CGRect)? {
     guard let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] else { return nil }
@@ -44,6 +46,12 @@ func window(of pids: Set<pid_t>) -> (id: CGWindowID, bounds: CGRect)? {
               let id = info[kCGWindowNumber as String] as? CGWindowID,
               let box = info[kCGWindowBounds as String] as? [String: CGFloat] else { continue }
         let rect = CGRect(x: box["X"] ?? 0, y: box["Y"] ?? 0, width: box["Width"] ?? 0, height: box["Height"] ?? 0)
+        if ProcessInfo.processInfo.environment["BENCH_VERBOSE"] != nil, !listed.contains(id) {
+            listed.insert(id)
+            print("    window \(id) \(Int(rect.width)) x \(Int(rect.height)) alpha \(info[kCGWindowAlpha as String] ?? "?") sharing \(info[kCGWindowSharingState as String] ?? "?") name \(info[kCGWindowName as String] ?? "")")
+        }
+        // A window that forbids capture cannot be watched; another of the app's may be the one with the file in it.
+        if (info[kCGWindowSharingState as String] as? Int) == 0 { continue }
         if rect.width >= 300, rect.height >= 200, rect.width * rect.height > (best?.1.width ?? 0) * (best?.1.height ?? 0) { best = (id, rect) }
     }
     return best
@@ -66,14 +74,18 @@ func shareable(_ id: CGWindowID) -> SCWindow? {
 
 /// A small grey copy of the middle of a window: enough to tell blank from drawn, and one frame from the next.
 func sample(_ id: CGWindowID) -> [UInt8]? {
-    guard let target = shareable(id) else { return nil }
+    guard let target = shareable(id) else {
+        if ProcessInfo.processInfo.environment["BENCH_VERBOSE"] != nil, !complained { complained = true; print("    window \(id) is not among the windows that can be captured") }
+        return nil
+    }
     let config = SCStreamConfiguration()
     config.width = 256
     config.height = 256
     config.showsCursor = false
     let done = DispatchSemaphore(value: 0)
     var captured: CGImage?
-    SCScreenshotManager.captureImage(contentFilter: SCContentFilter(desktopIndependentWindow: target), configuration: config) { image, _ in
+    SCScreenshotManager.captureImage(contentFilter: SCContentFilter(desktopIndependentWindow: target), configuration: config) { image, error in
+        if image == nil, ProcessInfo.processInfo.environment["BENCH_VERBOSE"] != nil, !complained { complained = true; print("    capture failed: \(error.map { "\($0)" } ?? "no image")") }
         captured = image
         done.signal()
     }

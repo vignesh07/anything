@@ -175,7 +175,7 @@ timed. Median of five warm launches on the same M5:
 | Nikon RAW (NEF, 24 MP) | Anything, the camera's stored preview | 292 ms | 108 MB |
 | | Preview, which develops the sensor data | 652 ms | 2,346 MB |
 | PDF, 2,000 pages of text | Anything | 293 ms | 154 MB |
-| | Skim 1.7 | 600 ms | 228 MB |
+| | Skim 1.4.15, an old release | 600 ms | 228 MB |
 | | Preview (2 of 5 runs readable) | 751 ms | 306 MB |
 | 1 GB log | Hex Fiend 2.18.1 | 260–325 ms | 82 MB |
 | | Anything | 315–337 ms | 56–96 MB |
@@ -199,7 +199,10 @@ says. Where a range is given, separate sets of five gave those medians. No photo
 viewer other than Preview was timed: ApolloOne, FastRawViewer and Photo Mechanic
 would be the ones to beat, and the script will time any of them the same way if
 you have them. Files were generated, apart from the RAW file and the JPEG made
-from one.
+from one. The current Skim (1.7.20) could not be timed: capturing its window
+fails with a ScreenCaptureKit error, so the Skim figure is for a release from
+2015 that was fetched by mistake and is kept only because it is what was
+measured. Versions: Preview 11.0, Numbers 14.4, Sublime Text build 4200.
 
 Read these with care. Everything was cached, so this measures memory speed, not
 disk. From a cold cache the SSD is the limit: indexing the same 4.29 GB log
