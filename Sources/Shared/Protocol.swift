@@ -4,6 +4,10 @@ import IOSurface
 /// The pool of identical renderer services bundled with the app.
 public let rendererServiceNames = ["app.anything.Anything.Renderer", "app.anything.Anything.Renderer2", "app.anything.Anything.Renderer3"]
 
+/// Renderers that only ever make thumbnails: the same program as the document renderers, but separate
+/// processes, so a picture nobody opened cannot reset a window showing another file.
+public let thumbnailServiceNames = ["app.anything.Anything.Thumbnailer", "app.anything.Anything.Thumbnailer2", "app.anything.Anything.Thumbnailer3"]
+
 /// The only channel between the UI app and the sandboxed renderer.
 /// The app hands over a read-only file descriptor; everything that comes back
 /// is inert: plain strings, raw bytes, or raw BGRA pixels.
@@ -50,9 +54,20 @@ public let rendererServiceNames = ["app.anything.Anything.Renderer", "app.anythi
     func richText(_ doc: Int, reply: @escaping (Data?) -> Void)
     /// A picture stored inside a document, decoded to pixels like any other image.
     func media(_ doc: Int, path: String, maxPixel: Int, reply: @escaping (Data?, Int, Int, Int) -> Void)
+    /// Stateless: decodes one picture from a descriptor and keeps nothing open. With `embeddedOnly` it returns
+    /// the small preview the file carries, or nothing, without decoding the picture.
+    /// reply: (ThumbStatus raw value, BGRA premultiplied sRGB surface, full width, full height after orientation)
+    func thumbnail(_ file: FileHandle, maxPixel: Int, embeddedOnly: Bool, reply: @escaping (Int, IOSurface?, Int, Int) -> Void)
     func probeSandbox(reply: @escaping ([String: Bool]) -> Void)
     /// How many documents this connection holds open; lets tests prove nothing is leaked.
     func openCount(reply: @escaping (Int) -> Void)
+    /// Kills this renderer. A bad file can do that at any moment; this lets the tests do it on demand.
+    func crash()
+}
+
+/// How a thumbnail request ended. Only `decoded` and `embedded` come with a surface.
+public enum ThumbStatus: Int {
+    case decoded, embedded, noEmbedded, notAnImage, tooLarge, failed, timedOut
 }
 
 public struct DocInfo: Codable {

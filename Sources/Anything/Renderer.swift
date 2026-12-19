@@ -1,4 +1,5 @@
 import AppKit
+import IOSurface
 import Shared
 
 /// The app's handle on the sandboxed renderers. Main thread only.
@@ -15,23 +16,34 @@ final class Renderer {
     static let shared = Renderer()
     /// Posted when a renderer dies; `userInfo["pool"]` says which.
     static let didReset = Notification.Name("RendererDidReset")
+    /// Posted when a thumbnail renderer dies; `userInfo["worker"]` says which. Windows never hear
+    /// of it: a picture nobody opened must not be able to reset one that somebody did.
+    static let thumbnailerDidReset = Notification.Name("ThumbnailerDidReset")
     private static let stride = 1_000_000_000
 
     fileprivate final class Member {
         let index: Int
         let service: String
+        /// A thumbnail renderer holds no documents and answers only stateless requests.
+        let thumbnails: Bool
         var connection: NSXPCConnection?
         var openDocuments = 0
+        /// Thumbnail requests sent and not yet answered.
+        var inFlight = 0
+        /// Counts the process's deaths, so a late answer from one that died is not taken off its successor's count.
+        var life = 0
         /// After a crash this renderer is avoided until macOS has had time to restart it.
         var avoidUntil = Date.distantPast
 
-        init(index: Int, service: String) {
+        init(index: Int, service: String, thumbnails: Bool = false) {
             self.index = index
             self.service = service
+            self.thumbnails = thumbnails
         }
     }
 
     fileprivate let members = rendererServiceNames.enumerated().map { Member(index: $0.offset, service: $0.element) }
+    fileprivate let thumbnailers = thumbnailServiceNames.enumerated().map { Member(index: $0.offset, service: $0.element, thumbnails: true) }
 
     /// Which renderer holds a document.
     static func pool(of handle: Int) -> Int { handle / stride }
@@ -42,12 +54,20 @@ final class Renderer {
         if let connection = member.connection { return connection }
         let c = NSXPCConnection(serviceName: member.service)
         c.remoteObjectInterface = NSXPCInterface(with: RendererXPC.self)
-        c.interruptionHandler = { [weak member] in
+        c.interruptionHandler = { [weak self, weak member] in
             DispatchQueue.main.async {
                 guard let member else { return }
                 member.openDocuments = 0
-                member.avoidUntil = Date().addingTimeInterval(15)
-                NotificationCenter.default.post(name: Renderer.didReset, object: nil, userInfo: ["pool": member.index])
+                member.inFlight = 0
+                member.life += 1
+                if member.thumbnails {
+                    member.avoidUntil = .distantFuture
+                    self?.revive(member)
+                    NotificationCenter.default.post(name: Renderer.thumbnailerDidReset, object: nil, userInfo: ["worker": member.index])
+                } else {
+                    member.avoidUntil = Date().addingTimeInterval(15)
+                    NotificationCenter.default.post(name: Renderer.didReset, object: nil, userInfo: ["pool": member.index])
+                }
             }
         }
         c.invalidationHandler = { [weak member] in
@@ -75,6 +95,100 @@ final class Renderer {
     var proxy: RendererXPC { proxy(onError: {}) }
 
     func proxy(onError: @escaping () -> Void) -> RendererXPC { Router(self, onError) }
+
+    // MARK: Thumbnails
+
+    var thumbnailWorkerCount: Int { thumbnailers.count }
+
+    /// False from the moment a worker dies until it has answered again.
+    func thumbnailWorkerIsHealthy(_ worker: Int) -> Bool {
+        thumbnailers.indices.contains(worker) && thumbnailers[worker].avoidUntil <= Date()
+    }
+
+    /// A dead thumbnail worker is asked a question at once, which is also what makes macOS start
+    /// it again, and is given work again when it answers. Measured, that is usually within 0.1 s,
+    /// but macOS holds a helper back for up to ten seconds when its deaths or its start and its
+    /// death come close together, by rules that differ with how it died, and a deliberate exit
+    /// fares no better than a crash. A request sent in that time would wait it out; asking first
+    /// is exact where a guess would not be.
+    private func revive(_ member: Member) {
+        let life = member.life
+        let remote = connection(member).remoteObjectProxyWithErrorHandler { [weak self] _ in
+            // Dead again before it answered, and the interruption handler has already asked again;
+            // or it could not be started at all, which is worth asking about again later.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2) {
+                if member.life == life, member.avoidUntil == .distantFuture { self?.revive(member) }
+            }
+        } as! RendererXPC
+        remote.openCount { _ in
+            DispatchQueue.main.async { if member.life == life { member.avoidUntil = .distantPast } }
+        }
+    }
+
+    /// Asks one named worker, so the caller knows which requests were with it if it dies. The reply
+    /// arrives on a background queue. If the worker dies there is no reply: `thumbnailerDidReset` is
+    /// posted instead, because what was in flight then is suspect rather than failed.
+    func thumbnail(worker: Int, file: FileHandle, maxPixel: Int, embeddedOnly: Bool,
+                   reply: @escaping (Int, IOSurface?, Int, Int) -> Void) {
+        guard thumbnailers.indices.contains(worker) else { return reply(ThumbStatus.failed.rawValue, nil, 0, 0) }
+        thumbnail(thumbnailers[worker], file, maxPixel, embeddedOnly, onError: {}, reply: reply)
+    }
+
+    fileprivate func thumbnail(_ member: Member, _ file: FileHandle, _ maxPixel: Int, _ embeddedOnly: Bool,
+                               onError: @escaping () -> Void, reply: @escaping (Int, IOSurface?, Int, Int) -> Void) {
+        let life = member.life
+        member.inFlight += 1
+        let settle = { DispatchQueue.main.async { if member.life == life { member.inFlight = max(0, member.inFlight - 1) } } }
+        let remote = connection(member).remoteObjectProxyWithErrorHandler { error in
+            settle()
+            // A death is reported once, by the interruption handler. Anything else (the service
+            // could not be started, or dropped the request) is this one request failing.
+            let died = (error as NSError).domain == NSCocoaErrorDomain && (error as NSError).code == NSXPCConnectionInterrupted
+            if !died { reply(ThumbStatus.failed.rawValue, nil, 0, 0) }
+            DispatchQueue.main.async(execute: onError)
+        } as! RendererXPC
+        remote.thumbnail(file, maxPixel: maxPixel, embeddedOnly: embeddedOnly) { status, surface, width, height in
+            settle()
+            reply(status, surface, width, height)
+        }
+    }
+
+    /// Documents held open across the given renderers, counting only those that have been started.
+    fileprivate func openCount(_ members: [Member], reply: @escaping (Int) -> Void) {
+        let running = members.filter { $0.connection != nil }
+        guard !running.isEmpty else { return reply(0) }
+        let lock = NSLock()
+        var total = 0, waiting = running.count
+        for member in running {
+            // A renderer that dies instead of answering holds nothing.
+            let counted: (Int) -> Void = { n in
+                lock.lock()
+                total += n
+                waiting -= 1
+                let done = waiting == 0
+                let sum = total
+                lock.unlock()
+                if done { reply(sum) }
+            }
+            (connection(member).remoteObjectProxyWithErrorHandler { _ in counted(0) } as! RendererXPC).openCount(reply: counted)
+        }
+    }
+
+    // Test support
+    /// Kills one thumbnail worker the way a bad picture would.
+    func crashThumbnailWorker(_ worker: Int) {
+        (connection(thumbnailers[worker]).remoteObjectProxy as? RendererXPC)?.crash()
+    }
+
+    /// Thumbnails are stateless, so this is zero unless something leaked.
+    func thumbnailWorkerOpenCount(reply: @escaping (Int) -> Void) {
+        openCount(thumbnailers, reply: reply)
+    }
+
+    /// Calls back on the main queue with nil if the worker cannot answer.
+    func probeThumbnailWorker(_ worker: Int = 0, reply: @escaping ([String: Bool]?) -> Void) {
+        remote(thumbnailers[worker]) { reply(nil) }.probeSandbox { result in DispatchQueue.main.async { reply(result) } }
+    }
 }
 
 /// Forwards each call to the renderer that holds the document it names.
@@ -124,24 +238,22 @@ private final class Router: NSObject, RendererXPC {
     }
 
     func openCount(reply: @escaping (Int) -> Void) {
-        // Only renderers that have been started can be holding anything.
-        let running = pool.members.filter { $0.connection != nil }
-        guard !running.isEmpty else { return reply(0) }
-        let lock = NSLock()
-        var total = 0, waiting = running.count
-        for member in running {
-            pool.remote(member) { lock.lock(); waiting -= 1; let done = waiting == 0; lock.unlock(); if done { reply(total) } }
-                .openCount { n in
-                    lock.lock()
-                    total += n
-                    waiting -= 1
-                    let done = waiting == 0
-                    let sum = total
-                    lock.unlock()
-                    if done { reply(sum) }
-                }
-        }
+        pool.openCount(pool.members, reply: reply)
     }
+
+    func thumbnail(_ file: FileHandle, maxPixel: Int, embeddedOnly: Bool, reply: @escaping (Int, IOSurface?, Int, Int) -> Void) {
+        // The least busy healthy worker. With none there is nobody safe to ask, and no thumbnail
+        // is worth sending to a document's renderer.
+        let now = Date()
+        guard let member = pool.thumbnailers.filter({ $0.avoidUntil <= now })
+            .min(by: { ($0.inFlight, $0.index) < ($1.inFlight, $1.index) }) else {
+            return reply(ThumbStatus.failed.rawValue, nil, 0, 0)
+        }
+        pool.thumbnail(member, file, maxPixel, embeddedOnly, onError: onError, reply: reply)
+    }
+
+    /// Tests kill a named thumbnail worker with `crashThumbnailWorker`; nothing may kill a document's renderer.
+    func crash() {}
 
     func bytes(_ doc: Int, offset: Int64, count: Int, reply: @escaping (Data?) -> Void) {
         let (remote, id) = target(doc)
@@ -277,6 +389,26 @@ func makeImage(_ data: Data, _ w: Int, _ h: Int, _ bytesPerRow: Int) -> CGImage?
         space: CGColorSpace(name: CGColorSpace.sRGB)!,
         bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue),
         provider: provider, decode: nil, shouldInterpolate: true, intent: .defaultIntent)
+}
+
+/// The trust boundary for surfaces, as `makeImage` is for raw pixels. A surface is shown only if it
+/// is one plane of BGRA, no larger than asked for, with memory that covers every row. Nothing in it
+/// is decoded here.
+func validSurface(_ surface: IOSurface?, maxEdge: Int) -> IOSurface? {
+    guard let surface, surfaceShapeIsValid(
+        format: surface.pixelFormat, bytesPerElement: surface.bytesPerElement, planes: surface.planeCount,
+        width: surface.width, height: surface.height, bytesPerRow: surface.bytesPerRow,
+        allocation: surface.allocationSize, maxEdge: maxEdge) else { return nil }
+    return surface
+}
+
+/// The arithmetic of `validSurface`, apart from the surface so that shapes the kernel refuses to
+/// create can still be put to it.
+func surfaceShapeIsValid(format: UInt32, bytesPerElement: Int, planes: Int, width: Int, height: Int,
+                         bytesPerRow: Int, allocation: Int, maxEdge: Int) -> Bool {
+    format == 0x4247_5241 && bytesPerElement == 4 && planes == 0
+        && width > 0 && height > 0 && width <= maxEdge && height <= maxEdge
+        && bytesPerRow >= width * 4 && allocation >= bytesPerRow * height
 }
 
 /// Accepts files dropped from Finder and opens each in its own window.

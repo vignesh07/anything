@@ -12,9 +12,10 @@ cp "$BIN/Anything" "$APP/Contents/MacOS/Anything"
 cp Support/App-Info.plist "$APP/Contents/Info.plist"
 # A pool of identical renderers, each its own sandboxed process, so one bad file
 # cannot take every window down. Ad-hoc signatures; the entitlements are what put
-# each process in its sandbox.
-for SUFFIX in "" 2 3; do
-    ID="app.anything.Anything.Renderer$SUFFIX"
+# each process in its sandbox. The thumbnailers are the same program under other
+# names: pictures nobody opened are decoded apart from the files somebody did.
+for NAME in Renderer Renderer2 Renderer3 Thumbnailer Thumbnailer2 Thumbnailer3; do
+    ID="app.anything.Anything.$NAME"
     XPC="$APP/Contents/XPCServices/$ID.xpc"
     mkdir -p "$XPC/Contents/MacOS"
     cp "$BIN/AnythingRenderer" "$XPC/Contents/MacOS/AnythingRenderer"

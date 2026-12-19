@@ -7,11 +7,36 @@ import Shared
 // no network, no file access. It sees a file solely through the read-only
 // descriptor the app passes in, and answers with inert data.
 
+/// One watch for the whole process. A thumbnail decode still running after five seconds is a file
+/// built to stall, or one that has found a bug: its request is answered `timedOut` and the process
+/// exits, a moment later so the answer gets out first. The app treats that exactly as a crash.
+let thumbnailWatch = DecodeWatch(limit: 5) {
+    DispatchQueue.global().asyncAfter(deadline: .now() + 0.05) { exit(1) }
+}
+
+/// A thumbnail's answer can come from the decode or from the watch that gave up on it. Only the first is sent.
+final class ThumbnailReply {
+    private var reply: ((Int, IOSurface?, Int, Int) -> Void)?
+    private let lock = NSLock()
+
+    init(_ reply: @escaping (Int, IOSurface?, Int, Int) -> Void) { self.reply = reply }
+
+    func send(_ status: ThumbStatus, _ surface: IOSurface? = nil, _ width: Int = 0, _ height: Int = 0) {
+        lock.lock()
+        let reply = self.reply
+        self.reply = nil
+        lock.unlock()
+        reply?(status.rawValue, surface, width, height)
+    }
+}
+
 final class Session: NSObject, RendererXPC {
     private var docs: [Int: Document] = [:]
     private var nextID = 1
     private let lock = NSLock()
     private let work = DispatchQueue(label: "renderer.work", qos: .userInitiated, attributes: .concurrent)
+    /// Thumbnails have a queue of their own so a slow one never sits in front of a document's request.
+    private let thumbnails = DispatchQueue(label: "renderer.thumbnails", qos: .userInitiated, attributes: .concurrent)
 
     private func doc(_ id: Int) -> Document? {
         lock.lock()
@@ -197,6 +222,22 @@ final class Session: NSObject, RendererXPC {
         }
     }
 
+    func thumbnail(_ file: FileHandle, maxPixel: Int, embeddedOnly: Bool, reply: @escaping (Int, IOSurface?, Int, Int) -> Void) {
+        // The handle is only good until this method returns.
+        let fd = dup(file.fileDescriptor)
+        let answer = ThumbnailReply(reply)
+        thumbnails.async {
+            let expire = { answer.send(.timedOut) }
+            var token = thumbnailWatch.begin(expire)
+            // Time spent waiting for other decodes to free memory is not this file's doing.
+            let made = Thumbnailer.make(fd: fd, maxPixel: maxPixel, embeddedOnly: embeddedOnly) { waiting in
+                if waiting { thumbnailWatch.end(token) } else { token = thumbnailWatch.begin(expire) }
+            }
+            thumbnailWatch.end(token)
+            answer.send(made.status, made.surface, made.width, made.height)
+        }
+    }
+
     func openCount(reply: @escaping (Int) -> Void) {
         lock.lock()
         let n = docs.count
@@ -207,6 +248,10 @@ final class Session: NSObject, RendererXPC {
     func probeSandbox(reply: @escaping ([String: Bool]) -> Void) {
         reply(SandboxProbe.run())
     }
+
+    /// SIGKILL rather than `abort()`: the app sees the same thing, a connection cut mid-request, and
+    /// a test run does not leave a crash report in the user's Library for each renderer it kills.
+    func crash() { kill(getpid(), SIGKILL) }
 }
 
 final class ListenerDelegate: NSObject, NSXPCListenerDelegate {

@@ -1215,3 +1215,349 @@ final class ArchiveMemberTests: XCTestCase {
         }
     }
 }
+
+final class ThumbnailTests: XCTestCase {
+    var dir: URL!
+
+    override func setUpWithError() throws {
+        dir = FileManager.default.temporaryDirectory.appendingPathComponent("anything-th-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    }
+
+    override func tearDownWithError() throws { try? FileManager.default.removeItem(at: dir) }
+
+    /// Blue, with the top-left quarter red as the pixels are stored, so a turn can be told from a stretch.
+    func picture(_ type: String, _ w: Int, _ h: Int, _ properties: [CFString: Any] = [:]) throws -> Data {
+        let ctx = try XCTUnwrap(Raster.context(w, h))
+        ctx.setFillColor(CGColor(srgbRed: 0, green: 0, blue: 1, alpha: 1))
+        ctx.fill(CGRect(x: 0, y: 0, width: w, height: h))
+        ctx.setFillColor(CGColor(srgbRed: 1, green: 0, blue: 0, alpha: 1))
+        ctx.fill(CGRect(x: 0, y: h - h / 4, width: w / 4, height: h / 4))
+        let out = NSMutableData()
+        let dest = try XCTUnwrap(CGImageDestinationCreateWithData(out, type as CFString, 1, nil))
+        CGImageDestinationAddImage(dest, try XCTUnwrap(ctx.makeImage()), properties as CFDictionary)
+        XCTAssertTrue(CGImageDestinationFinalize(dest))
+        return out as Data
+    }
+
+    func make(_ data: Data, _ maxPixel: Int, embeddedOnly: Bool = false) throws -> Thumbnailer.Result {
+        let url = dir.appendingPathComponent(UUID().uuidString)
+        try data.write(to: url)
+        let fd = Darwin.open(url.path, O_RDONLY)
+        XCTAssertGreaterThanOrEqual(fd, 0)
+        return Thumbnailer.make(fd: fd, maxPixel: maxPixel, embeddedOnly: embeddedOnly)
+    }
+
+    /// BGRA at (x, y) counted from the top-left, as the app will show it.
+    func pixel(_ surface: IOSurface, _ x: Int, _ y: Int) -> [UInt8] {
+        surface.lock(options: .readOnly, seed: nil)
+        defer { surface.unlock(options: .readOnly, seed: nil) }
+        return [UInt8](UnsafeRawBufferPointer(start: surface.baseAddress + y * surface.bytesPerRow + x * 4, count: 4))
+    }
+
+    func isRed(_ p: [UInt8]) -> Bool { p[2] > 200 && p[0] < 80 && p[1] < 80 }
+    func isBlue(_ p: [UInt8]) -> Bool { p[0] > 200 && p[2] < 80 && p[1] < 80 }
+
+    func openDescriptors() -> Int { (0..<getdtablesize()).filter { fcntl($0, F_GETFD) != -1 }.count }
+
+    func testSurfaceHoldsTheSamePixelsAsABitmap() throws {
+        // An odd size, so the surface's padded rows differ from the bitmap's tight ones.
+        let w = 61, h = 37
+        let ctx = try XCTUnwrap(Raster.context(w, h))
+        let colors = [CGColor(srgbRed: 1, green: 0.2, blue: 0, alpha: 1), CGColor(srgbRed: 0, green: 0.4, blue: 1, alpha: 0.3)] as CFArray
+        ctx.drawLinearGradient(try XCTUnwrap(CGGradient(colorsSpace: nil, colors: colors, locations: nil)),
+                               start: .zero, end: CGPoint(x: w, y: h), options: [])
+        let bitmap = try XCTUnwrap(Raster.bitmap(ctx))
+        let surface = try XCTUnwrap(Raster.surface(try XCTUnwrap(ctx.makeImage())))
+        XCTAssertEqual([surface.width, surface.height, surface.bytesPerElement, surface.planeCount], [w, h, 4, 0])
+        XCTAssertEqual(surface.pixelFormat, 0x4247_5241)
+        XCTAssertGreaterThanOrEqual(surface.bytesPerRow, w * 4)
+        XCTAssertNotNil(surface.attachment(forKey: kIOSurfaceColorSpace as String), "untagged pixels are shown in the wrong colours")
+        surface.lock(options: .readOnly, seed: nil)
+        defer { surface.unlock(options: .readOnly, seed: nil) }
+        for y in 0..<h {
+            let row = Data(bytes: surface.baseAddress + y * surface.bytesPerRow, count: w * 4)
+            XCTAssertEqual(row, bitmap.data.subdata(in: y * bitmap.bytesPerRow..<y * bitmap.bytesPerRow + w * 4), "row \(y)")
+        }
+    }
+
+    func testTurnedPhotoComesBackUprightAtTheAskedSize() throws {
+        // Orientation 6: stored on its side, to be turned a quarter clockwise for display. The
+        // stored top-left corner is then the top-right one.
+        let jpeg = try picture("public.jpeg", 2000, 1000, [kCGImagePropertyOrientation: 6, kCGImageDestinationEmbedThumbnail: true])
+        for embeddedOnly in [false, true] {
+            let t = try make(jpeg, 100, embeddedOnly: embeddedOnly)
+            XCTAssertEqual(t.status, embeddedOnly ? .embedded : .decoded)
+            XCTAssertEqual([t.width, t.height], [1000, 2000], "the size is the upright one")
+            let s = try XCTUnwrap(t.surface)
+            XCTAssertEqual([s.width, s.height], [50, 100])
+            XCTAssertTrue(isRed(pixel(s, 44, 5)), "top right, embedded \(embeddedOnly): \(pixel(s, 44, 5))")
+            XCTAssertTrue(isBlue(pixel(s, 5, 5)), "top left")
+            XCTAssertTrue(isBlue(pixel(s, 44, 94)), "bottom right")
+        }
+    }
+
+    func testEmbeddedPassNeverDecodesThePicture() throws {
+        let with = try picture("public.jpeg", 2000, 1000, [kCGImageDestinationEmbedThumbnail: true])
+        let carried = try make(with, 320, embeddedOnly: true)
+        XCTAssertEqual(carried.status, .embedded)
+        XCTAssertEqual([carried.width, carried.height], [2000, 1000])
+        // What the file carries is 160 wide; it is handed over as it is, never enlarged.
+        let s = try XCTUnwrap(carried.surface)
+        XCTAssertEqual([s.width, s.height], [160, 80])
+        XCTAssertTrue(isRed(pixel(s, 5, 5)))
+        let smaller = try XCTUnwrap(try make(with, 64, embeddedOnly: true).surface)
+        XCTAssertEqual([smaller.width, smaller.height], [64, 32])
+
+        for plain in [try picture("public.jpeg", 2000, 1000), try picture("public.png", 300, 200), try picture("public.heic", 640, 480)] {
+            let none = try make(plain, 320, embeddedOnly: true)
+            XCTAssertEqual(none.status, .noEmbedded)
+            XCTAssertNil(none.surface)
+            XCTAssertGreaterThan(none.width, 0, "the size is still reported")
+        }
+        let heic = try make(try picture("public.heic", 2000, 1000, [kCGImageDestinationEmbedThumbnail: true]), 160, embeddedOnly: true)
+        XCTAssertEqual(heic.status, .embedded)
+        XCTAssertEqual(heic.surface.map { [$0.width, $0.height] }, [160, 80])
+    }
+
+    func testFullDecodeIsExactAndTheSizeIsClamped() throws {
+        for type in ["public.jpeg", "public.png", "public.heic", "public.tiff"] {
+            let t = try make(try picture(type, 2000, 1000), 320)
+            XCTAssertEqual(t.status, .decoded, type)
+            XCTAssertEqual([t.width, t.height], [2000, 1000], type)
+            let s = try XCTUnwrap(t.surface, type)
+            XCTAssertEqual([s.width, s.height], [320, 160], type)
+            XCTAssertTrue(isRed(pixel(s, 10, 10)), type)
+            XCTAssertTrue(isBlue(pixel(s, 300, 150)), type)
+        }
+        let png = try picture("public.png", 9000, 90)
+        XCTAssertEqual(try make(png, 1).surface.map(\.width), 16, "nothing smaller than 16")
+        XCTAssertEqual(try make(png, -5).surface.map(\.width), 16)
+        XCTAssertEqual(try make(png, .max).surface.map(\.width), 8192, "nothing larger than 8192")
+        XCTAssertEqual(try make(try picture("public.png", 300, 200), 100_000).surface.map(\.width), 300, "never enlarged")
+    }
+
+    func chunk(_ type: String, _ body: [UInt8]) -> [UInt8] {
+        let typed = Array(type.utf8) + body
+        var crc: UInt32 = 0xFFFF_FFFF
+        for byte in typed {
+            crc ^= UInt32(byte)
+            for _ in 0..<8 { crc = crc & 1 == 1 ? (crc >> 1) ^ 0xEDB8_8320 : crc >> 1 }
+        }
+        crc ^= 0xFFFF_FFFF
+        func be(_ v: UInt32) -> [UInt8] { [UInt8(v >> 24), UInt8(v >> 16 & 255), UInt8(v >> 8 & 255), UInt8(v & 255)] }
+        return be(UInt32(body.count)) + typed + be(crc)
+    }
+
+    func testHostileInputFailsSafely() throws {
+        let jpeg = try picture("public.jpeg", 2000, 1000)
+        // Counted once a decoder has been loaded, so that only what the calls below leave open shows.
+        XCTAssertEqual(try make(jpeg, 64).status, .decoded)
+        let before = openDescriptors()
+        func expect(_ data: Data, _ statuses: [ThumbStatus], _ what: String, embeddedOnly: Bool = false) throws {
+            let t = try make(data, 320, embeddedOnly: embeddedOnly)
+            XCTAssertTrue(statuses.contains(t.status), "\(what): \(t.status)")
+            if t.status != .decoded && t.status != .embedded { XCTAssertNil(t.surface, what) }
+        }
+        // Cut off inside the header there is no size to go by; cut off in the pixels, the decoder
+        // may fill in what is missing. Either is fine. Neither may crash.
+        try expect(jpeg.prefix(300), [.failed], "JPEG cut off in its header")
+        try expect(jpeg.prefix(jpeg.count / 2), [.decoded, .failed], "JPEG cut off half way")
+        try expect(Data([0xFF, 0xD8, 0xFF, 0xE0] + (0..<4000).map { UInt8(truncatingIfNeeded: $0 &* 31 &+ 7) }), [.failed], "JPEG magic, then garbage")
+        try expect(Data(), [.notAnImage], "zero bytes")
+        try expect(Data("Just some words.\n".utf8), [.notAnImage], "text")
+        try expect(Data("%PDF-1.4\n1 0 obj\n<< >>\nendobj\n".utf8), [.notAnImage], "PDF")
+        // Real pictures, but not of a kind a camera writes: the decoder for them is never run.
+        try expect(try picture("com.adobe.photoshop-image", 200, 100), [.notAnImage], "PSD")
+        try expect(try picture("com.microsoft.bmp", 200, 100), [.notAnImage], "BMP")
+        try expect(try picture("public.jpeg-2000", 200, 100), [.notAnImage], "JPEG 2000")
+
+        // A few dozen bytes that claim 3.6 billion pixels. ImageIO will not even report a size for
+        // a header this implausible, so it ends as a failure before the cap is reached.
+        func be(_ v: UInt32) -> [UInt8] { [UInt8(v >> 24), UInt8(v >> 16 & 255), UInt8(v >> 8 & 255), UInt8(v & 255)] }
+        let claim = Data([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]
+            + chunk("IHDR", be(60_000) + be(60_000) + [8, 2, 0, 0, 0])
+            + chunk("IDAT", [0x78, 0x9C, 0x63, 0x60, 0x00, 0x00, 0x00, 0x04, 0x00, 0x01])
+            + chunk("IEND", []))
+        try expect(claim, [.failed, .tooLarge], "PNG claiming 60,000 × 60,000")
+        try expect(claim, [.failed, .noEmbedded], "PNG claiming 60,000 × 60,000, embedded pass", embeddedOnly: true)
+
+        // A real picture over the cap is refused from its header, without being decoded; one just under still is.
+        func grey(_ side: Int) throws -> Data {
+            let ctx = try XCTUnwrap(CGContext(data: nil, width: side, height: side, bitsPerComponent: 8, bytesPerRow: side,
+                                              space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.none.rawValue))
+            let out = NSMutableData()
+            let dest = try XCTUnwrap(CGImageDestinationCreateWithData(out, "public.jpeg" as CFString, 1, nil))
+            CGImageDestinationAddImage(dest, try XCTUnwrap(ctx.makeImage()), nil)
+            XCTAssertTrue(CGImageDestinationFinalize(dest))
+            return out as Data
+        }
+        let over = try grey(11_000)
+        let refused = try make(over, 320)
+        XCTAssertEqual(refused.status, .tooLarge)
+        XCTAssertNil(refused.surface)
+        XCTAssertEqual([refused.width, refused.height], [11_000, 11_000])
+        try expect(over, [.noEmbedded], "121 megapixels, embedded pass", embeddedOnly: true)
+        let under = try make(try grey(10_900), 320)
+        XCTAssertEqual(under.status, .decoded)
+        XCTAssertEqual(under.surface.map { [$0.width, $0.height] }, [320, 320])
+
+        // Descriptors that are not files at all. A pipe must not be read from: nothing would ever arrive.
+        let folder = Thumbnailer.make(fd: Darwin.open(dir.path, O_RDONLY), maxPixel: 320, embeddedOnly: false)
+        XCTAssertEqual(folder.status, .notAnImage)
+        var ends: [Int32] = [0, 0]
+        XCTAssertEqual(pipe(&ends), 0)
+        let piped = Thumbnailer.make(fd: ends[0], maxPixel: 320, embeddedOnly: false)
+        XCTAssertEqual(piped.status, .notAnImage)
+        Darwin.close(ends[1])
+        let null = Thumbnailer.make(fd: Darwin.open("/dev/zero", O_RDONLY), maxPixel: 320, embeddedOnly: true)
+        XCTAssertEqual(null.status, .notAnImage)
+        XCTAssertEqual(Thumbnailer.make(fd: -1, maxPixel: 320, embeddedOnly: false).status, .failed)
+        XCTAssertEqual(openDescriptors(), before, "every path closes the descriptor it was given")
+    }
+
+    func testOnlyCameraFormatsAreDecoded() {
+        for type in ["public.jpeg", "public.heic", "public.heif", "public.png", "public.tiff", "com.compuserve.gif", "org.webmproject.webp",
+                     "public.avif", "com.adobe.raw-image", "com.canon.cr2-raw-image", "com.canon.cr3-raw-image", "com.nikon.raw-image",
+                     "com.sony.arw-raw-image", "com.fuji.raw-image", "com.panasonic.rw2-raw-image", "com.olympus.or-raw-image"] {
+            XCTAssertTrue(Thumbnailer.decodes(type), type)
+        }
+        for type in ["com.adobe.photoshop-image", "com.adobe.pdf", "com.microsoft.bmp", "com.microsoft.ico", "com.apple.icns",
+                     "public.jpeg-2000", "com.ilm.openexr-image", "public.svg-image", "com.truevision.tga-image", "public.image", ""] {
+            XCTAssertFalse(Thumbnailer.decodes(type), type)
+        }
+    }
+
+    func testCameraRawMagicsAreImagesAndHeaderOnlyFilesFallBack() throws {
+        let headers: [(String, [UInt8])] = [
+            ("x.cr3", [0, 0, 0, 24] + Array("ftypcrx ".utf8) + [0, 0, 0, 1] + Array("crx isom".utf8)),
+            ("x.raf", Array("FUJIFILMCCD-RAW 0201FF129502X-T2".utf8)),
+            ("x.rw2", [0x49, 0x49, 0x55, 0x00, 0x18, 0x00, 0x00, 0x00]),
+            ("x.orf", Array("IIRO".utf8) + [0x08, 0x00, 0x00, 0x00]),
+            ("x.orf", Array("IIRS".utf8) + [0x08, 0x00, 0x00, 0x00]),
+            ("x.orf", Array("MMOR".utf8) + [0x00, 0x00, 0x00, 0x08]),
+        ]
+        for (name, header) in headers {
+            let data = Data(header + [UInt8](repeating: 0, count: 64))
+            let url = dir.appendingPathComponent(name)
+            try data.write(to: url)
+            let file = try MappedFile(fd: Darwin.open(url.path, O_RDONLY))
+            let sniffed = Sniffer.sniff(file, name: "")
+            XCTAssertEqual(sniffed.kind, "image", name)
+            XCTAssertEqual(sniffed.typeName, "Camera RAW image", name)
+            // Only a header: opened as a file it becomes hex with a note, and it gets no thumbnail.
+            let d = try Document(fd: Darwin.open(url.path, O_RDONLY), name: name)
+            XCTAssertEqual(d.info.kind, "binary", name)
+            XCTAssertNotNil(d.info.note, name)
+            XCTAssertNil(d.image(maxPixel: 100), name)
+            for embeddedOnly in [true, false] {
+                let t = try make(data, 320, embeddedOnly: embeddedOnly)
+                XCTAssertTrue([.notAnImage, .failed, .noEmbedded].contains(t.status), "\(name): \(t.status)")
+                XCTAssertNil(t.surface, name)
+            }
+        }
+        // Prose that happens to open with an Olympus signature is still prose.
+        let prose = try Document(fd: Darwin.open(try { () -> String in
+            let url = dir.appendingPathComponent("notes.txt")
+            try Data("MMORPG notes\nIIRS filing\n".utf8).write(to: url)
+            return url.path
+        }(), O_RDONLY), name: "notes.txt")
+        XCTAssertEqual(prose.info.kind, "text")
+        XCTAssertNil(prose.info.note)
+    }
+
+    func testDecodeGateNeverAdmitsMoreThanItsBudget() {
+        let gate = DecodeGate(budget: 100)
+        let lock = NSLock()
+        var held = 0, running = 0, worst = 0, alone = true, entered = 0
+        DispatchQueue.concurrentPerform(iterations: 8) { thread in
+            for i in 0..<300 {
+                // Mostly small, sometimes the whole budget, sometimes more than all of it.
+                let cost = [7, 30, 55, 100, 250][(thread + i) % 5]
+                gate.enter(cost)
+                lock.lock()
+                held += cost
+                running += 1
+                entered += 1
+                if cost <= 100 { worst = max(worst, held) }
+                if held > 100, running != 1 { alone = false }
+                lock.unlock()
+                if i % 16 == 0 { usleep(200) }
+                lock.lock()
+                held -= cost
+                running -= 1
+                lock.unlock()
+                gate.leave(cost)
+            }
+        }
+        XCTAssertEqual(entered, 2400, "nothing waits for ever")
+        XCTAssertLessThanOrEqual(worst, 100)
+        XCTAssertTrue(alone, "a decode larger than the budget runs only by itself")
+    }
+
+    func testDecodeGateAdmitsInArrivalOrder() {
+        // A large decode waiting behind a running one must not be overtaken by small ones that would fit.
+        let gate = DecodeGate(budget: 100)
+        gate.enter(60)
+        let lock = NSLock()
+        var order: [Int] = []
+        let done = DispatchGroup()
+        for (i, cost) in [90, 10, 10].enumerated() {
+            done.enter()
+            Thread.detachNewThread {
+                gate.enter(cost)
+                lock.lock()
+                order.append(cost)
+                lock.unlock()
+                usleep(20_000)
+                gate.leave(cost)
+                done.leave()
+            }
+            // Let each reach the gate before the next sets out.
+            usleep(50_000)
+            lock.lock()
+            XCTAssertTrue(order.isEmpty, "arrival \(i) got past a gate with no room")
+            lock.unlock()
+        }
+        gate.leave(60)
+        XCTAssertEqual(done.wait(timeout: .now() + 10), .success)
+        XCTAssertEqual(order, [90, 10, 10])
+    }
+
+    func testDecodeWatchFiresExactlyOnce() {
+        let lock = NSLock()
+        var overdue = 0, expired: [Int] = []
+        let watch = DecodeWatch(limit: 0.1) {
+            lock.lock()
+            overdue += 1
+            lock.unlock()
+        }
+        func begin(_ n: Int) -> Int {
+            watch.begin {
+                lock.lock()
+                expired.append(n)
+                lock.unlock()
+            }
+        }
+        // Work that finishes in time is never reported, however much of it there is.
+        for n in 0..<200 { watch.end(begin(n)) }
+        let quick = begin(1000)
+        usleep(30_000)
+        watch.end(quick)
+        usleep(200_000)
+        lock.lock()
+        XCTAssertEqual(overdue, 0)
+        XCTAssertEqual(expired, [])
+        lock.unlock()
+        // Three run past the limit, staggered. All three are answered for; the process is told once.
+        let slow = [begin(1), begin(2)]
+        usleep(150_000)
+        let late = begin(3)
+        usleep(400_000)
+        lock.lock()
+        XCTAssertEqual(overdue, 1)
+        XCTAssertEqual(expired.sorted().prefix(2), [1, 2])
+        lock.unlock()
+        (slow + [late]).forEach(watch.end)
+    }
+}

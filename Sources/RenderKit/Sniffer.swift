@@ -19,6 +19,13 @@ enum Sniffer {
         if at(0, [0xFF, 0xD8, 0xFF]) { return ("image", "JPEG image") }
         if str(0, "GIF8") { return ("image", "GIF image") }
         if str(0, "RIFF"), str(8, "WEBP") { return ("image", "WebP image") }
+        // Camera formats with a signature of their own: Fujifilm, then Panasonic and Olympus, whose
+        // files are TIFF in every way but the magic number. The zero byte is the top of the offset
+        // that follows an Olympus signature; it keeps prose that happens to open "MMOR" as text.
+        if str(0, "FUJIFILMCCD-RAW") || at(0, [0x49, 0x49, 0x55, 0x00])
+            || ((str(0, "IIRO") || str(0, "IIRS")) && at(7, [0])) || (str(0, "MMOR") && at(4, [0])) {
+            return ("image", "Camera RAW image")
+        }
         if at(0, [0x49, 0x49, 0x2A, 0x00]) || at(0, [0x4D, 0x4D, 0x00, 0x2A]) {
             let raw = ["cr2", "nef", "dng", "arw", "orf", "pef", "srw", "rw2"].contains(ext)
             return ("image", raw ? "Camera RAW image" : "TIFF image")
@@ -33,6 +40,7 @@ enum Sniffer {
             let brand = String(decoding: UnsafeBufferPointer(start: b + 8, count: 4), as: UTF8.self)
             if ["heic", "heix", "hevc", "mif1", "msf1", "heim", "heis"].contains(brand) { return ("image", "HEIF image") }
             if brand == "avif" || brand == "avis" { return ("image", "AVIF image") }
+            if brand == "crx " { return ("image", "Camera RAW image") }
             if brand == "qt  " { return ("media", "QuickTime movie") }
             if brand.hasPrefix("M4A") || brand.hasPrefix("M4B") { return ("media", "MPEG-4 audio") }
             return ("media", "MPEG-4 video")

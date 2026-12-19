@@ -142,7 +142,7 @@ final class MediaContentView: NSView {
             DispatchQueue.main.async {
                 guard let self else { return }
                 self.waiting = false
-                if let surface { self.picture.contents = surface }
+                if let surface = validSurface(surface, maxEdge: 16384) { self.picture.contents = surface }
                 let changed = playing != self.playing || ended != self.ended || Int(time) != Int(self.time)
                 self.time = time
                 self.playing = playing

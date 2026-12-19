@@ -2,6 +2,7 @@ import CoreGraphics
 import CoreText
 import Foundation
 import ImageIO
+import IOSurface
 import Shared
 
 /// Raw pixels: the only form in which image or PDF content leaves the sandbox.
@@ -40,6 +41,28 @@ enum Raster {
         ctx.draw(img, in: CGRect(x: 0, y: 0, width: img.width, height: img.height))
         return bitmap(ctx)
     }
+
+    /// The pixels `context` would hold, drawn instead into memory the app can put on a layer as it
+    /// is. A thumbnail crosses as a surface so that nothing is copied on the way to the screen.
+    static func surface(_ image: CGImage) -> IOSurface? {
+        let w = image.width, h = image.height
+        guard w > 0, h > 0, w * h <= maxPixels,
+              let surface = IOSurface(properties: [.width: w, .height: h, .bytesPerElement: 4, .pixelFormat: bgra]) else { return nil }
+        surface.lock(options: [], seed: nil)
+        defer { surface.unlock(options: [], seed: nil) }
+        let space = CGColorSpace(name: CGColorSpace.sRGB)!
+        // The surface chooses its own row length, padded past `w * 4`.
+        guard let ctx = CGContext(
+            data: surface.baseAddress, width: w, height: h, bitsPerComponent: 8, bytesPerRow: surface.bytesPerRow, space: space,
+            bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue) else { return nil }
+        ctx.draw(image, in: CGRect(x: 0, y: 0, width: w, height: h))
+        // Untagged, a surface is shown in the display's own space and sRGB colours come out too vivid.
+        if let tag = space.copyPropertyList() { surface.setAttachment(tag, forKey: kIOSurfaceColorSpace as String) }
+        return surface
+    }
+
+    /// 'BGRA', the one pixel format that leaves the sandbox.
+    static let bgra: UInt32 = 0x4247_5241
 
     static func pageSize(_ page: CGPDFPage) -> CGSize {
         var box = page.getBoxRect(.cropBox)
