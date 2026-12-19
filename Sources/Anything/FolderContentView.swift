@@ -34,8 +34,11 @@ final class FolderContentView: NSView, NSTableViewDataSource, NSTableViewDelegat
             column.title = title
             column.width = width
             column.minWidth = 60
+            // A click on a heading orders the folder by it; a second click turns the order round.
+            if let by = Self.sorts[id] { column.sortDescriptorPrototype = NSSortDescriptor(key: id, ascending: by.startsAscending) }
             table.addTableColumn(column)
         }
+        showSort()
         table.dataSource = self
         table.delegate = self
         table.style = .inset
@@ -64,9 +67,29 @@ final class FolderContentView: NSView, NSTableViewDataSource, NSTableViewDelegat
         table.selectRowIndexes(IndexSet(entries.indices.filter { names.contains(entries[$0].name) }), byExtendingSelection: false)
     }
 
+    private static let sorts: [String: FolderSort] = ["name": .name, "kind": .kind, "size": .size, "modified": .modified]
+    private var showingSort = false
+
+    /// Marks the heading the folder is in order by.
+    private func showSort() {
+        let sort = FolderModel.sort
+        guard let key = Self.sorts.first(where: { $0.value == sort.by })?.key else { return }
+        let current = table.sortDescriptors.first
+        guard current?.key != key || current?.ascending != sort.ascending else { return }
+        showingSort = true
+        table.sortDescriptors = [NSSortDescriptor(key: key, ascending: sort.ascending)]
+        showingSort = false
+    }
+
+    func tableView(_ tableView: NSTableView, sortDescriptorsDidChange oldDescriptors: [NSSortDescriptor]) {
+        guard !showingSort, let chosen = tableView.sortDescriptors.first, let by = chosen.key.flatMap({ Self.sorts[$0] }) else { return }
+        (NSApp.delegate as? AppDelegate)?.sort(by: by, ascending: chosen.ascending)
+    }
+
     private func reload() {
         let selected = selectedNames
         entries = model.entries
+        showSort()
         table.reloadData()
         // Keep the selection on the same files across a refresh.
         select(selected)
@@ -187,6 +210,13 @@ final class FolderContentView: NSView, NSTableViewDataSource, NSTableViewDelegat
 
     // Test support
     var testNames: [String] { entries.map(\.name) }
+    var testSortHeading: String { table.sortDescriptors.first.map { "\($0.key ?? "") \($0.ascending ? "up" : "down")" } ?? "none" }
+    /// What a click on a column heading does.
+    func testClickHeading(_ id: String) {
+        guard let column = table.tableColumns.first(where: { $0.identifier.rawValue == id }), let prototype = column.sortDescriptorPrototype else { return }
+        let current = table.sortDescriptors.first
+        table.sortDescriptors = [current?.key == prototype.key ? NSSortDescriptor(key: prototype.key, ascending: !(current?.ascending ?? true)) : prototype]
+    }
     var testFolders: [String] { entries.filter(\.isFolder).map(\.name) }
     var testModel: FolderModel { model }
     var testSelectedNames: [String] { table.selectedRowIndexes.filter { $0 < entries.count }.map { entries[$0].name } }

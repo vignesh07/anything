@@ -5,12 +5,31 @@ import Foundation
 ///
 /// The window keeps the model while a file from the folder is on screen, so going back finds the
 /// listing, its filter, its scroll position and its selection as they were left. Main thread only.
+/// What a folder's files are put in order by. Folders always come first, in the same order.
+enum FolderSort: String, CaseIterable {
+    case name, modified, size, kind
+
+    var title: String {
+        switch self {
+        case .name: return "Name"
+        case .modified: return "Date Modified"
+        case .size: return "Size"
+        case .kind: return "Kind"
+        }
+    }
+
+    /// The way round each is most often wanted: names and kinds from A, the newest and the largest first.
+    var startsAscending: Bool { self == .name || self == .kind }
+}
+
 final class FolderModel {
     let url: URL
     /// Everything the last read returned, folders first, in listing order.
     private(set) var all: [DirEntry] = []
     /// What a view shows: `all`, narrowed by the filter.
     private(set) var entries: [DirEntry] = []
+    /// `all` narrowed by the filter, in the order it was read: what the next narrowing starts from.
+    private var matching: [DirEntry] = []
     /// How many items the folder holds, which can be more than were read.
     private(set) var total = 0
     private(set) var query = ""
@@ -99,6 +118,54 @@ final class FolderModel {
         (stackedAway, stackBehind) = Self.stacksRawWithJpeg ? Self.stacks(in: all) : ([], [:])
         apply()
     }
+
+    /// The order every folder is shown in, until changed. One order for all, as one glance at a
+    /// folder of photos is usually followed by another at the next.
+    static var sort: (by: FolderSort, ascending: Bool) {
+        get {
+            let by = FolderSort(rawValue: UserDefaults.standard.string(forKey: "FolderSort") ?? "") ?? .name
+            return (by, UserDefaults.standard.object(forKey: "FolderSortAscending") as? Bool ?? by.startsAscending)
+        }
+        set {
+            UserDefaults.standard.set(newValue.by.rawValue, forKey: "FolderSort")
+            UserDefaults.standard.set(newValue.ascending, forKey: "FolderSortAscending")
+        }
+    }
+
+    /// Milliseconds the last ordering took; for the timing pass.
+    static var lastSortTime = 0.0
+
+    /// `entries`, which arrive folders first and by name, put in the chosen order. Entries that
+    /// compare equal stay in name order.
+    static func ordered(_ entries: [DirEntry], by sort: (by: FolderSort, ascending: Bool)) -> [DirEntry] {
+        if sort.by == .name, sort.ascending { return entries }
+        let began = CFAbsoluteTimeGetCurrent()
+        defer { lastSortTime = (CFAbsoluteTimeGetCurrent() - began) * 1000 }
+        let folders = entries.firstIndex { !$0.isFolder } ?? entries.count
+        func arrange(_ range: Range<Int>) -> [DirEntry] {
+            var order = Array(range)
+            switch sort.by {
+            case .name:
+                order.reverse()
+            case .modified:
+                let dates = entries.map { $0.modified?.timeIntervalSinceReferenceDate ?? -.infinity }
+                order.sort { dates[$0] != dates[$1] ? (dates[$0] < dates[$1]) == sort.ascending : $0 < $1 }
+            case .size:
+                order.sort { entries[$0].size != entries[$1].size ? (entries[$0].size < entries[$1].size) == sort.ascending : $0 < $1 }
+            case .kind:
+                let kinds = entries.map { entry -> String in
+                    guard let dot = entry.name.lastIndex(of: "."), dot != entry.name.startIndex else { return "" }
+                    return entry.name[entry.name.index(after: dot)...].lowercased()
+                }
+                order.sort { kinds[$0] != kinds[$1] ? (kinds[$0] < kinds[$1]) == sort.ascending : $0 < $1 }
+            }
+            return order.map { entries[$0] }
+        }
+        return arrange(0..<folders) + arrange(folders..<entries.count)
+    }
+
+    /// Puts what is shown in the order now chosen.
+    func resort() { apply() }
 
     /// How to show this folder when the user has not said: a grid once at least half of eight
     /// or more files are photos, a list otherwise. Folders inside it do not count either way.
@@ -192,11 +259,12 @@ final class FolderModel {
         // Typing one more character can only narrow the result, so search what is already shown.
         let narrowing = !query.isEmpty && text.hasPrefix(query)
         query = text
-        apply(from: narrowing ? entries : all)
+        apply(from: narrowing ? matching : all)
     }
 
     private func apply(from source: [DirEntry]? = nil) {
-        entries = query.isEmpty ? all : DirectoryScanner.filter(source ?? all, query: query)
+        matching = query.isEmpty ? all : DirectoryScanner.filter(source ?? all, query: query)
+        entries = Self.ordered(matching, by: Self.sort)
         gridEntries = stackedAway.isEmpty ? entries : entries.filter { !stackedAway.contains($0.name) }
         onChange?()
     }

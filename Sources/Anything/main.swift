@@ -33,6 +33,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         DocumentWindowController.all.forEach { $0.stackingChanged() }
     }
 
+    /// Orders every folder by one thing. Choosing what it is already ordered by turns the order round.
+    @objc func chooseSort(_ sender: NSMenuItem) {
+        guard let by = FolderSort(rawValue: sender.representedObject as? String ?? "") else { return }
+        let now = FolderModel.sort
+        sort(by: by, ascending: now.by == by ? !now.ascending : by.startsAscending)
+    }
+
+    func sort(by: FolderSort, ascending: Bool) {
+        FolderModel.sort = (by, ascending)
+        DocumentWindowController.all.forEach { $0.sortChanged() }
+    }
+
     @objc func chooseWebRendering(_ sender: NSMenuItem) {
         WebRendering.current = WebRendering(rawValue: sender.representedObject as? String ?? "") ?? .ask
     }
@@ -46,6 +58,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         if item.action == #selector(clearRecent(_:)) { return !RecentPlaces.all.isEmpty }
         if item.action == #selector(togglePhotoGrid(_:)) { item.state = FolderModel.opensPhotoFoldersAsGrid ? .on : .off }
         if item.action == #selector(toggleStacking(_:)) { item.state = FolderModel.stacksRawWithJpeg ? .on : .off }
+        if item.action == #selector(chooseSort(_:)) {
+            let sort = FolderModel.sort
+            let mine = item.representedObject as? String == sort.by.rawValue
+            item.state = mine ? .on : .off
+            let by = FolderSort(rawValue: item.representedObject as? String ?? "") ?? .name
+            // Says which way round it is, where that is not the usual way.
+            item.title = by.title + (mine && sort.ascending != by.startsAscending ? (sort.ascending ? "  (ascending)" : "  (descending)") : "")
+        }
         if item.action == #selector(chooseWebRendering(_:)) {
             item.state = item.representedObject as? String == WebRendering.current.rawValue ? .on : .off
         }
@@ -302,6 +322,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
                 let i = item("Show Photo Folders as a Grid", #selector(togglePhotoGrid(_:)))
                 i.target = self
                 return i
+            }(),
+            {
+                let sorting = NSMenuItem(title: "Sort By", action: nil, keyEquivalent: "")
+                let choices = NSMenu(title: "Sort By")
+                for by in FolderSort.allCases {
+                    let i = item(by.title, #selector(chooseSort(_:)))
+                    i.target = self
+                    i.representedObject = by.rawValue
+                    choices.addItem(i)
+                }
+                sorting.submenu = choices
+                return sorting
             }(),
             {
                 let i = item("Stack RAW + JPEG Pairs", #selector(toggleStacking(_:)))

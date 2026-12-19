@@ -117,7 +117,12 @@ enum UITest {
                 print("\(ok ? "PASS" : "FAIL")  \(name)\(ok || detail.isEmpty ? "" : "  [\(detail)]")")
                 if !ok { failures += 1 }
             }
-            func main<T>(_ body: () -> T) -> T { DispatchQueue.main.sync(execute: body) }
+            // Safe to call from the main thread too: a helper that hops to it is often used inside
+            // a condition that is already being run there, and waiting on oneself is a crash.
+            func main<T>(_ body: () -> T) -> T { Thread.isMainThread ? body() : DispatchQueue.main.sync(execute: body) }
+            // Every check that names an order means the order by name. The user's own is put back at the end.
+            let usersSort = main { FolderModel.sort }
+            main { FolderModel.sort = (.name, true) }
             func wait(seconds: Double = 8, _ condition: @escaping () -> Bool) -> Bool {
                 let deadline = Date().addingTimeInterval(seconds)
                 while Date() < deadline {
@@ -612,6 +617,13 @@ enum UITest {
                 let scan = timed { count = DirectoryScanner.scan(big).entries.count }
                 print(String(format: "PERF  read and sort a folder of %d files: %.0f ms (last run: read %.0f ms, sort %.0f ms)", count, scan,
                              DirectoryScanner.lastTimings.read, DirectoryScanner.lastTimings.sort))
+                let listed = DirectoryScanner.scan(big).entries
+                let byDate = timed { _ = FolderModel.ordered(listed, by: (.modified, false)) }
+                let bySize = timed { _ = FolderModel.ordered(listed, by: (.size, false)) }
+                let byKind = timed { _ = FolderModel.ordered(listed, by: (.kind, true)) }
+                let pairs = timed { _ = FolderModel.stacks(in: listed) }
+                print(String(format: "PERF  put %d files in another order: by date %.1f ms, by size %.1f ms, by kind %.1f ms; find RAW and JPEG pairs among them: %.1f ms",
+                             listed.count, byDate, bySize, byKind, pairs))
                 let bigDoc = open(big)
                 if let f = content(bigDoc, FolderContentView.self), wait(seconds: 20, { f.testNames.count == 100_000 }) {
                     for (label, steps) in [("typing \"draft-12\" one key at a time", ["d", "dr", "dra", "draf", "draft", "draft-", "draft-1", "draft-12"]),
@@ -1808,6 +1820,65 @@ enum UITest {
             }
             shut(stepDoc)
 
+            // --- Order: by name, date, size or kind, from the menu or a heading of the list
+            do {
+                let sorted = tmp.appendingPathComponent("ui-sorted")
+                try? FileManager.default.removeItem(at: sorted)
+                try? FileManager.default.createDirectory(at: sorted.appendingPathComponent("zz folder"), withIntermediateDirectories: true)
+                try? FileManager.default.createDirectory(at: sorted.appendingPathComponent("aa folder"), withIntermediateDirectories: true)
+                // name, bytes, age in days
+                let made: [(String, Int, Double)] = [("delta.txt", 40, 1), ("alpha.md", 10, 4), ("charlie.txt", 30, 2), ("bravo.csv", 20, 3), ("echo.md", 20, 5)]
+                for (name, bytes, age) in made {
+                    let url = sorted.appendingPathComponent(name)
+                    try? Data(repeating: 0x61, count: bytes).write(to: url)
+                    try? FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSinceNow: -age * 86_400)], ofItemAtPath: url.path)
+                }
+                let sortDoc = open(sorted)
+                let sorter = main { NSApp.delegate as? AppDelegate }
+                func choose(_ by: FolderSort) {
+                    main {
+                        let item = NSMenuItem(title: by.title, action: #selector(AppDelegate.chooseSort(_:)), keyEquivalent: "")
+                        item.representedObject = by.rawValue
+                        sorter?.chooseSort(item)
+                    }
+                }
+                if let list = content(sortDoc, FolderContentView.self), wait({ list.testNames.count == 7 }) {
+                    func files() -> [String] { main { Array(list.testNames.dropFirst(2)) } }
+                    func folders() -> [String] { main { Array(list.testNames.prefix(2)) } }
+                    check("sort: by name to begin with, folders first", files() == ["alpha.md", "bravo.csv", "charlie.txt", "delta.txt", "echo.md"] && folders() == ["aa folder", "zz folder"])
+                    choose(.modified)
+                    check("sort: by date, the newest first, folders still first", wait { files() == ["delta.txt", "charlie.txt", "bravo.csv", "alpha.md", "echo.md"] } && Set(folders()) == ["aa folder", "zz folder"],
+                          "files=\(files())")
+                    check("sort: the list marks the heading it is ordered by", main { list.testSortHeading } == "modified down")
+                    choose(.modified)
+                    check("sort: choosing it again turns the order round", wait { files() == ["echo.md", "alpha.md", "bravo.csv", "charlie.txt", "delta.txt"] }, "files=\(files())")
+                    choose(.size)
+                    check("sort: by size, the largest first, and equal sizes by name", wait { files() == ["delta.txt", "charlie.txt", "bravo.csv", "echo.md", "alpha.md"] }, "files=\(files())")
+                    choose(.kind)
+                    check("sort: by kind, and within a kind by name", wait { files() == ["bravo.csv", "alpha.md", "echo.md", "charlie.txt", "delta.txt"] }, "files=\(files())")
+                    let item = NSMenuItem(title: "", action: #selector(AppDelegate.chooseSort(_:)), keyEquivalent: "")
+                    item.representedObject = FolderSort.kind.rawValue
+                    check("sort: the menu ticks the order in use", main { sorter?.validateMenuItem(item) == true && item.state == .on && item.title == "Kind" })
+                    main { list.testClickHeading("size") }
+                    check("sort: a click on a heading orders by it", wait { files() == ["delta.txt", "charlie.txt", "bravo.csv", "echo.md", "alpha.md"] } && main { FolderModel.sort.by == .size },
+                          "files=\(files())")
+                    main { list.testClickHeading("size") }
+                    check("sort: a second click turns it round", wait { files() == ["alpha.md", "bravo.csv", "echo.md", "charlie.txt", "delta.txt"] }, "files=\(files())")
+                    // Filtering keeps the order, and so does a file arriving.
+                    main { sortDoc.testType("a") }
+                    check("sort: a filter narrows the folder in the same order", wait { list.testNames == ["aa folder", "alpha.md", "bravo.csv", "charlie.txt", "delta.txt"] }, "names=\(main { list.testNames })")
+                    main { sortDoc.testType("") }
+                    try? Data(repeating: 0x61, count: 5).write(to: sorted.appendingPathComponent("tiny.txt"))
+                    check("sort: a new file takes its place in the order", wait(seconds: 6) { files().first == "tiny.txt" }, "files=\(files())")
+                    choose(.name)
+                    check("sort: and back to names", wait { files() == ["alpha.md", "bravo.csv", "charlie.txt", "delta.txt", "echo.md", "tiny.txt"] } && main { FolderModel.sort.ascending })
+                } else {
+                    check("sort: the folder opens as a list", false)
+                }
+                shut(sortDoc)
+                main { FolderModel.sort = (.name, true) }
+            }
+
             // --- Stacking: a RAW file and the JPEG the camera wrote beside it, shown as one photo in the grid
             do {
                 let shoot = tmp.appendingPathComponent("ui-stacks")
@@ -2416,6 +2487,7 @@ enum UITest {
                 RecentPlaces.clear()
                 if let userFrame { UserDefaults.standard.set(userFrame, forKey: "NSWindow Frame Document") } else { UserDefaults.standard.removeObject(forKey: "NSWindow Frame Document") }
             }
+            main { FolderModel.sort = usersSort }
             print(failures == 0 ? "\nALL PASSED" : "\n\(failures) FAILED")
             exit(failures == 0 ? 0 : 1)
         }

@@ -293,6 +293,11 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTo
     var testKeptCount: Int { kept.count }
     var testFolderModel: FolderModel? { folderModel }
     func stackingChanged() { folderModel?.restack() }
+    func sortChanged() {
+        // The place of the photo showing in its folder has changed with the order.
+        photoIndex = nil
+        folderModel?.resort()
+    }
     var testBackCount: Int { backStack.count }
     /// When the last step through photos was asked for, and when any location was last gone to.
     private(set) var testStepBegan = 0.0

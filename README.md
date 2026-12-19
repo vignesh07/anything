@@ -23,7 +23,7 @@ the renderer, and the app tells you so and carries on.
 | MP4, MOV, M4A, MP3, WAV, AIFF, FLAC, CAF | Played inside the sandbox: the renderer decodes and sends finished frames |
 | JSON                                   | Collapsible tree with typed colours; huge arrays load a page at a time |
 | Fonts (TTF, OTF, TTC, WOFF)            | A specimen sheet: name, alphabet, numerals and sample text |
-| Folders                                | A browser: folder tree on the left, the selected file on the right; type to filter; follows changes on disk |
+| Folders                                | A browser: folder tree on the left, the selected file on the right; type to filter; order by name, date, size or kind from the View menu or a column heading; follows changes on disk |
 | Folders of photos                      | A grid of thumbnails, shown automatically (View ▸ Show Photo Folders as a Grid turns that off); Return opens a photo, ← → and Space step through the rest; ⌘I shows camera, lens, exposure and place; View ▸ Stack RAW + JPEG Pairs shows a RAW file and the JPEG of the same name as one photo |
 | Camera RAW (CR2, CR3, NEF, ARW, RAF, RW2, ORF, PEF, SRW, DNG) | The camera's own preview at once; the sensor data is developed when the preview is too small for the window |
 | Property lists (binary and XML)        | The same collapsible tree as JSON |
@@ -109,6 +109,7 @@ A 120 Hz display allows 8.3 ms per frame.
 | Reading alone, standalone prototype | 77 ms |
 | `FileManager` with sizes and dates | 574 ms |
 | `FileManager` plus a localized kind per file | 2,790 ms |
+| Anything, putting those 100,000 in another order: by date / size / kind | 8.7 / 2.5 / 23.8 ms |
 
 **Photos**
 
