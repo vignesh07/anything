@@ -82,12 +82,24 @@ public final class MediaPlayer: NSObject, AVAssetResourceLoaderDelegate, @unchec
         return true
     }
 
+    /// Why the file could not be loaded, in the system's words, when `load` answered false.
+    public private(set) var loadFailure: String?
+
     /// Reads the file's tracks. Calls back with false if AVFoundation cannot play it.
     public func load(_ done: @escaping (Bool) -> Void) {
         Task { [self] in
             // Any failure here means the system cannot play the file; the view says so.
-            guard let playable = try? await asset.load(.isPlayable), playable,
-                  let length = try? await asset.load(.duration) else { return done(false) }
+            let length: CMTime
+            do {
+                guard try await asset.load(.isPlayable) else {
+                    lock.withLock { loadFailure = "the system says it cannot play this file" }
+                    return done(false)
+                }
+                length = try await asset.load(.duration)
+            } catch {
+                lock.withLock { loadFailure = "\(error)" }
+                return done(false)
+            }
             let seconds = CMTimeGetSeconds(length)
             let video = try? await asset.loadTracks(withMediaType: .video).first
             let shape = try? await video?.load(.preferredTransform, .naturalSize)
