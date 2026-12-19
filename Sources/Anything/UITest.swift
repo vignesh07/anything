@@ -187,6 +187,40 @@ enum UITest {
             check("hex: mode switch", content(textDoc, HexRowsView.self) != nil)
             shut(textDoc)
 
+            // --- Text: a line is laid out once, and laid out again only when its own text changes
+            let longDoc = open(file("ui-long.txt", (0..<600).map { "row \($0) of six hundred" }.joined(separator: "\n") + "\n"))
+            if let v = content(longDoc, TextRowsView.self), wait({ v.testReady }) {
+                // Rows arrive 256 at a time. From row 230 the screen shows the end of one lot and the start of the next, which has to be fetched.
+                let (before, drawn) = main { () -> (Int, Int) in
+                    v.layoutSubtreeIfNeeded()
+                    let before = v.testLayouts
+                    v.scroll(toTop: 230)
+                    v.display()
+                    return (before, v.testRowsDrawn)
+                }
+                let first = main { v.testLayouts } - before
+                let arrived = wait { v.testHasRows(from: 256) }
+                main { v.display() }
+                let both = main { v.testLayouts } - before
+                check("text cache: rows that arrive do not undo the lines already on screen", arrived && drawn > 30 && first == 26 && both == drawn,
+                      "\(drawn) rows drawn; \(first) lines laid out before the rest arrived, \(both) after")
+                main { v.display() }
+                check("text cache: a frame with nothing new lays out nothing", main { v.testLayouts } - before == both)
+                // The same rows again with other text, as when a file still being indexed has grown.
+                let (gone, beside, redone, again) = main { () -> (Bool, Bool, Int?, Int) in
+                    let was = v.testLayouts
+                    v.testTake(chunk: 1, rows: ["new"])
+                    let gone = v.testKeptLine(256) == nil && v.testKeptLine(257) == nil, beside = v.testKeptLine(255) != nil
+                    v.display()
+                    return (gone, beside, v.testKeptLine(256), v.testLayouts - was)
+                }
+                check("text cache: rows whose text changed are laid out again, and only those", gone && beside && redone == 3 && again == 1,
+                      "dropped=\(gone) neighbour kept=\(beside) new line of \(redone.map(String.init) ?? "no") characters, \(again) laid out")
+            } else {
+                check("text cache: view loads", false)
+            }
+            shut(longDoc)
+
             // --- Table: click, shift-click, arrow keys, column resize
             let tableDoc = open(file("ui.csv", "name,qty\napple,3\npear,5\nfig,8\n"))
             if let t = content(tableDoc, TableContentView.self), wait({ t.testGrid.testReady }) {
@@ -553,6 +587,36 @@ enum UITest {
                         }
                     }
                     print(String(format: "PERF  draw one frame of highlighted code (%d rows, 1400 x 1000): %.2f ms average over %d frames; a 120 Hz frame is 8.3 ms", rows, total / Double(frames), frames))
+                    // Rows arrive 256 at a time, and a scroll that reaches the next lot draws one frame as they land.
+                    var crossing = 0.0, afresh = 0, crossings = 0
+                    for boundary in stride(from: 512, through: 2816, by: 256) {
+                        // Just short of the boundary first, so that everything up to it is on screen and laid out.
+                        main {
+                            v.scroll(toTop: Double(boundary - rows - 5))
+                            v.display()
+                        }
+                        guard wait({ v.testHasRows(from: boundary - 1) }) else { continue }
+                        // Then five rows over it. The view is hidden while they are fetched, so that the frame timed is the first to show them.
+                        main {
+                            v.display()
+                            v.scroll(toTop: Double(boundary - rows + 3))
+                            v.display()
+                            v.isHidden = true
+                        }
+                        guard wait({ v.testHasRows(from: boundary) }) else { continue }
+                        main {
+                            v.isHidden = false
+                            let laid = v.testLayouts, t = Date()
+                            v.display()
+                            crossing += Date().timeIntervalSince(t) * 1000
+                            afresh += v.testLayouts - laid
+                            crossings += 1
+                        }
+                    }
+                    if crossings > 0 {
+                        print(String(format: "PERF  draw the frame in which newly fetched rows land, five of them at the foot of the screen: %.2f ms average over %d frames, %d of %d lines laid out afresh in each",
+                                     crossing / Double(crossings), crossings, afresh / crossings, main { v.testRowsDrawn }))
+                    }
                 }
                 shut(codeDoc)
             }

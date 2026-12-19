@@ -86,9 +86,9 @@ final class TextRowsView: RowsView, Findable, NSMenuItemValidation {
             DispatchQueue.main.async {
                 guard let self else { return }
                 if rows != self.rowCount {
-                    // Chunks fetched while indexing may be short; refetch those.
+                    // Chunks fetched while indexing may be short; refetch those. The lines laid out
+                    // from them go when the new text arrives, and nothing else has changed.
                     self.chunks = self.chunks.filter { $0.value.rows.count == Self.chunkRows }
-                    self.forgetLayout()
                 }
                 self.lineCount = lines
                 self.indexed = bytes
@@ -125,17 +125,24 @@ final class TextRowsView: RowsView, Findable, NSMenuItemValidation {
                 guard let self else { return }
                 self.pending.remove(c)
                 guard rows.count == lines.count, !rows.isEmpty else { return }
-                self.chunks[c] = Chunk(rows: rows, lines: lines, spans: Self.unpack(spans, rows: rows))
-                self.forgetLayout()
-                if self.chunks.count > 64 {
-                    let here = Int(self.top) / Self.chunkRows
-                    let far = self.chunks.keys.sorted { abs($0 - here) > abs($1 - here) }.prefix(24)
-                    far.forEach { self.chunks[$0] = nil }
-                }
-                self.needsDisplay = true
-                self.report()
+                self.take(c, Chunk(rows: rows, lines: lines, spans: Self.unpack(spans, rows: rows)))
             }
         }
+    }
+
+    private func take(_ c: Int, _ chunk: Chunk) {
+        chunks[c] = chunk
+        // Only these rows have new text. Every other line is still good, those on screen among
+        // them; a line number is laid out by its number, which says the same thing for ever; and
+        // the gutter's width is applied when a line is drawn, so no laid-out line depends on it.
+        for r in (c * Self.chunkRows)..<((c + 1) * Self.chunkRows) { laidOut[r] = nil }
+        if chunks.count > 64 {
+            let here = Int(top) / Self.chunkRows
+            let far = chunks.keys.sorted { abs($0 - here) > abs($1 - here) }.prefix(24)
+            far.forEach { chunks[$0] = nil }
+        }
+        needsDisplay = true
+        report()
     }
 
     private func report() {
@@ -227,6 +234,7 @@ final class TextRowsView: RowsView, Findable, NSMenuItemValidation {
                     }
                 }
                 laid = CTLineCreateWithAttributedString(styled)
+                testLayouts += 1
                 if laidOut.count > 3000 { laidOut.removeAll(keepingCapacity: true) }
                 laidOut[r] = laid
             }
@@ -354,6 +362,22 @@ final class TextRowsView: RowsView, Findable, NSMenuItemValidation {
 
     var testReady: Bool { rowCount > 0 && chunks[0] != nil }
     var testLoadedThrough: Int { (chunks.keys.max() ?? -1) * Self.chunkRows }
+    /// Whether the rows from `row` to the end of its chunk have arrived.
+    func testHasRows(from row: Int) -> Bool { chunks[row / Self.chunkRows] != nil }
+    /// How many lines of text have been laid out, as against drawn from the ones kept.
+    private(set) var testLayouts = 0
+    /// How many rows one frame draws, the partly hidden ones included.
+    var testRowsDrawn: Int {
+        var n = 0
+        forEachVisibleRow { _, _ in n += 1 }
+        return n
+    }
+    /// The length of the line kept for a row, in UTF-16 units, or nil if none is kept.
+    func testKeptLine(_ row: Int) -> Int? { laidOut[row].map { CTLineGetStringRange($0).length } }
+    /// Puts rows in place of a chunk the way an answer from the renderer does.
+    func testTake(chunk: Int, rows: [String]) {
+        take(chunk, Chunk(rows: rows, lines: rows.indices.map { chunk * Self.chunkRows + $0 + 1 }, spans: rows.map { _ in [] }))
+    }
 
     /// A point inside the given character cell, for synthesised mouse events.
     func testPoint(row: Int, col: Int) -> NSPoint {
