@@ -102,9 +102,17 @@ final class Renderer {
 
     var thumbnailWorkerCount: Int { thumbnailers.count }
 
-    /// False from the moment a worker dies until it has answered again.
+    /// False from the moment a worker dies, or says it is about to, until it has answered again.
     func thumbnailWorkerIsHealthy(_ worker: Int) -> Bool {
         thumbnailers.indices.contains(worker) && thumbnailers[worker].avoidUntil <= Date()
+    }
+
+    /// A worker that answers `timedOut` exits a moment later. It is as good as dead from that answer
+    /// on, and comes back the way a dead one does: its exit is noticed, and it is asked a question.
+    /// One that says it is going and then stays is given nothing more, which is no loss.
+    func thumbnailWorkerIsLeaving(_ worker: Int) {
+        guard thumbnailers.indices.contains(worker) else { return }
+        thumbnailers[worker].avoidUntil = .distantFuture
     }
 
     /// A dead thumbnail worker is asked a question at once, which is also what makes macOS start

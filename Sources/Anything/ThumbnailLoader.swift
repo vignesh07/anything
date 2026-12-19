@@ -389,8 +389,17 @@ final class ThumbnailLoader {
         let path = flight.key.file.path
         if UITest.running {
             testSent[path, default: 0] += 1
-            if testCrashInstead?(path) == true {
+            testWorkers[path, default: []].append(flight.worker)
+            if testCrashInstead?(path) == true || testLeaving.remove(flight.worker) != nil {
                 Renderer.shared.crashThumbnailWorker(flight.worker)
+                return false
+            }
+            if testTimeOutInstead?(path) == true {
+                testLeaving.insert(flight.worker)
+                lock.lock()
+                arrived.append(Reply(token: token, status: ThumbStatus.timedOut.rawValue, surface: nil, width: 0, height: 0))
+                scheduleDrain()
+                lock.unlock()
                 return false
             }
         }
@@ -430,7 +439,9 @@ final class ThumbnailLoader {
             giveUp(key, notAnImage: true)
         case (.timedOut, _):
             // The worker is about to exit over this file. That is a death like any other: the
-            // file gets one more try, alone.
+            // file gets one more try, alone. The worker is dead from this answer on, not from when
+            // its exit is noticed, or that try and whatever else is waiting would go down with it.
+            Renderer.shared.thumbnailWorkerIsLeaving(flight.worker)
             strikes[key.file, default: 0] += 1
             return
         default:
@@ -474,13 +485,22 @@ final class ThumbnailLoader {
     private(set) var testSent: [String: Int] = [:]
     /// When this says yes for a path, the worker is killed in place of being asked for its thumbnail.
     var testCrashInstead: ((String) -> Bool)?
+    /// Which worker each of those went to, in the order they were sent.
+    private(set) var testWorkers: [String: [Int]] = [:]
+    /// When this says yes for a path, the answer is `timedOut` without the worker being asked.
+    var testTimeOutInstead: ((String) -> Bool)?
+    /// Workers that have answered `timedOut` that way and not yet exited. In place of the moment a
+    /// real one takes to go, each stays until the test kills it, and dies with the next request
+    /// sent to it: the worst that timing could do, every time.
+    var testLeaving = Set<Int>()
     var testInFlight: Int { flights.count }
     /// The longest the main thread has spent taking in one batch of answers, in milliseconds, views included.
     var testWorstDrain = 0.0
 
     /// Puts an answer through the checks one from a worker gets, and says what a view would then be shown.
     func testAnswer(_ key: Key, embeddedOnly: Bool, status: Int, surface: IOSurface?, width: Int, height: Int) -> State {
-        settle(Flight(key: key, embeddedOnly: embeddedOnly, worker: 0, alone: false),
+        // No worker gave this answer, so none is named: a `timedOut` here must not retire a real one.
+        settle(Flight(key: key, embeddedOnly: embeddedOnly, worker: -1, alone: false),
                Reply(token: 0, status: status, surface: surface, width: width, height: height))
         return state(key)
     }

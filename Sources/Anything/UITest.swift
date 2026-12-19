@@ -1204,6 +1204,67 @@ enum UITest {
             shut(hostileDoc)
             shut(witness)
 
+            // --- A photo that takes too long: its renderer says so and exits a moment later. From that
+            // answer on the renderer is as good as dead. Here the moment lasts until the test ends it, and
+            // anything sent to the renderer meanwhile dies with it, so nothing depends on how the timing falls.
+            let slowDir = tmp.appendingPathComponent("ui-slow")
+            try? FileManager.default.removeItem(at: slowDir)
+            try? FileManager.default.createDirectory(at: slowDir, withIntermediateDirectories: true)
+            let slow = slowDir.appendingPathComponent("slow.jpg")
+            _ = makePhoto(slow, bgr: color(90))
+            func workers(_ url: URL) -> [Int] { main { loader.testWorkers[url.path] ?? [] } }
+            check("timeout: every thumbnail renderer is back before the next checks",
+                  wait(seconds: 45) { (0..<3).allSatisfy(Renderer.shared.thumbnailWorkerIsHealthy) && loader.testInFlight == 0 })
+            var slowAsked = 0, slowDeaths = 0
+            let slowWatcher = main {
+                loader.testTimeOutInstead = { path in
+                    guard path == slow.path else { return false }
+                    slowAsked += 1
+                    return slowAsked == 1
+                }
+                return NotificationCenter.default.addObserver(forName: Renderer.thumbnailerDidReset, object: nil, queue: nil) { _ in slowDeaths += 1 }
+            }
+            let slowDoc = open(slowDir)
+            size(slowDoc)
+            if content(slowDoc, FolderContentView.self) != nil {
+                main { slowDoc.testChooseMode(1) }
+            }
+            if let grid = content(slowDoc, PhotoGridView.self) {
+                main { slowDoc.window?.layoutIfNeeded() }
+                let came = wait(seconds: 30) { ["image", "failed"].contains(grid.testTile("slow.jpg")) && loader.testInFlight == 0 }
+                let went = workers(slow), leaving = went.first ?? -1
+                check("timeout: a photo whose renderer timed out is tried again, and gets its picture", came && main { grid.testTile("slow.jpg") } == "image" && near(main { grid.testPixel("slow.jpg") }, 90),
+                      "tile=\(main { grid.testTile("slow.jpg") }) sent to \(went)")
+                check("timeout: the renderer that timed out is given nothing from that answer on", went.count > 1 && !went.dropFirst().contains(leaving) && main { slowDeaths } == 0
+                      && !main { Renderer.shared.thumbnailWorkerIsHealthy(leaving) }, "sent to \(went), \(main { slowDeaths }) renderers died")
+                let beside = (1...8).map { "beside \($0).jpg" }
+                for k in 1...8 { _ = makePhoto(slowDir.appendingPathComponent(beside[k - 1]), bgr: color(k + 90)) }
+                check("timeout: photos that turn up while it is going get their pictures from the others",
+                      wait(seconds: 30) { beside.allSatisfy { grid.testTile($0) == "image" } } && beside.allSatisfy { !workers(slowDir.appendingPathComponent($0)).contains(leaving) }
+                          && main { slowDeaths } == 0,
+                      "tiles=\(tiles(grid, beside)) sent to \(beside.map { workers(slowDir.appendingPathComponent($0)) }), \(main { slowDeaths }) renderers died")
+                // The renderer goes at last, as a real one does by itself.
+                main {
+                    if loader.testLeaving.contains(leaving) { Renderer.shared.crashThumbnailWorker(leaving) }
+                    loader.testLeaving = []
+                }
+                check("timeout: once it has gone and come back it is healthy again", wait(seconds: 45) { slowDeaths == 1 && Renderer.shared.thumbnailWorkerIsHealthy(leaving) },
+                      "\(main { slowDeaths }) renderers died")
+                let after = (1...3).map { "after \($0).jpg" }
+                for k in 1...3 { _ = makePhoto(slowDir.appendingPathComponent(after[k - 1]), bgr: color(k + 100)) }
+                check("timeout: and is given work again", wait(seconds: 30) { after.allSatisfy { grid.testTile($0) == "image" } }
+                      && after.contains { workers(slowDir.appendingPathComponent($0)).contains(leaving) },
+                      "tiles=\(tiles(grid, after)) sent to \(after.map { workers(slowDir.appendingPathComponent($0)) })")
+            } else {
+                check("timeout: the folder can be shown as a grid", false)
+            }
+            main {
+                loader.testTimeOutInstead = nil
+                loader.testLeaving = []
+                NotificationCenter.default.removeObserver(slowWatcher)
+            }
+            shut(slowDoc)
+
             // --- Names are only ever drawn. The folder of awkward ones from the scan checks, as a grid:
             // a 255-byte name, control characters, full-width letters, and things that are not files at all.
             let awkwardDoc = open(shots)
