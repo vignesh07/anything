@@ -10,6 +10,8 @@ rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS"
 cp "$BIN/Anything" "$APP/Contents/MacOS/Anything"
 cp Support/App-Info.plist "$APP/Contents/Info.plist"
+mkdir -p "$APP/Contents/Resources"
+cp Support/AppIcon.icns "$APP/Contents/Resources/AppIcon.icns"
 # A pool of identical renderers, each its own sandboxed process, so one bad file
 # cannot take every window down. Ad-hoc signatures; the entitlements are what put
 # each process in its sandbox. The thumbnailers are the same program under other
