@@ -59,6 +59,9 @@ public enum Thumbnailer {
                 let w = stated?.width ?? 0, h = stated?.height ?? 0
                 let width = turned ? h : w, height = turned ? w : h
                 if embeddedOnly {
+                    if raw, let small = ImageSource.stub(file.cfData, noLargerThan: edge) {
+                        return finish(.embedded, ImageSource.withoutBars(small, width: width, height: height), edge, width, height)
+                    }
                     guard let image = ImageSource.carriedPreview(source, edge: edge) else {
                         return ended(.noEmbedded, width, height)
                     }

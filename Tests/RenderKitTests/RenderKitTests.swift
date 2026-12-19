@@ -1506,7 +1506,8 @@ final class ThumbnailTests: XCTestCase {
             XCTAssertEqual(preview.status, .embedded, name)
             let camera = !["jpg", "jpeg", "heic"].contains((name as NSString).pathExtension.lowercased())
             if camera {
-                XCTAssertEqual(preview.surface.map { max($0.width, $0.height) }, 320, "\(name): the stub at the front of the file is not the preview")
+                // The quick answer may be the camera's small thumbnail; the sharp one below may not.
+                XCTAssertGreaterThanOrEqual(preview.surface.map { max($0.width, $0.height) } ?? 0, 120, name)
             }
             if let s = preview.surface, preview.width > 0 {
                 let shape = Double(s.width) / Double(s.height), real = Double(preview.width) / Double(preview.height)
@@ -1564,6 +1565,71 @@ final class ThumbnailTests: XCTestCase {
         XCTAssertEqual(size(ImageSource.withoutBars(same, width: 4000, height: 3000)), [160, 120])
         XCTAssertEqual(size(ImageSource.withoutBars(letterboxed, width: 0, height: 0)), [160, 120])
         XCTAssertEqual(size(ImageSource.withoutBars(letterboxed, width: 6000, height: 1)), [160, 120], "a sliver is not cut down to")
+    }
+
+    /// A JPEG that is red in its top-left quarter and blue elsewhere, so that a turn shows.
+    func cornered(_ w: Int, _ h: Int, orientation: Int? = nil) throws -> Data {
+        let ctx = try XCTUnwrap(CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: 0,
+                                          space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue))
+        ctx.setFillColor(CGColor(srgbRed: 0, green: 0, blue: 1, alpha: 1))
+        ctx.fill(CGRect(x: 0, y: 0, width: w, height: h))
+        ctx.setFillColor(CGColor(srgbRed: 1, green: 0, blue: 0, alpha: 1))
+        ctx.fill(CGRect(x: 0, y: h / 2, width: w / 2, height: h / 2))
+        let out = NSMutableData()
+        let dest = try XCTUnwrap(CGImageDestinationCreateWithData(out, "public.jpeg" as CFString, 1, nil))
+        var properties: [CFString: Any] = [kCGImageDestinationLossyCompressionQuality: 0.9]
+        if let orientation { properties[kCGImagePropertyOrientation] = orientation }
+        CGImageDestinationAddImage(dest, try XCTUnwrap(ctx.makeImage()), properties as CFDictionary)
+        XCTAssertTrue(CGImageDestinationFinalize(dest))
+        return out as Data
+    }
+
+    /// A RAW-shaped TIFF: an orientation in the first directory and a JPEG thumbnail in the second.
+    func tiffWithThumbnail(_ jpeg: Data, orientation: Int, claimedLength: Int? = nil) -> Data {
+        func u16(_ v: Int) -> [UInt8] { [UInt8(v & 255), UInt8(v >> 8 & 255)] }
+        func u32(_ v: Int) -> [UInt8] { u16(v & 0xFFFF) + u16(v >> 16 & 0xFFFF) }
+        let second = 8 + 2 + 12 + 4, body = second + 2 + 24 + 4
+        var bytes: [UInt8] = [0x49, 0x49] + u16(42) + u32(8)
+        bytes += u16(1) + u16(0x0112) + u16(3) + u32(1) + u16(orientation) + u16(0) + u32(second)
+        bytes += u16(2) + u16(0x0201) + u16(4) + u32(1) + u32(body) + u16(0x0202) + u16(4) + u32(1) + u32(claimedLength ?? jpeg.count) + u32(0)
+        return Data(bytes) + jpeg
+    }
+
+    func testTheSmallThumbnailInARAWFileIsReadUpright() throws {
+        let small = try cornered(160, 120)
+        func colours(_ image: CGImage) throws -> [String] {
+            let s = try XCTUnwrap(Raster.surface(image))
+            return [(8, 8), (s.width - 8, 8), (8, s.height - 8), (s.width - 8, s.height - 8)].map {
+                let p = pixel(s, $0.0, $0.1)
+                return isRed(p) ? "red" : isBlue(p) ? "blue" : "other"
+            }
+        }
+        // Every turn is checked against what ImageIO itself makes of a JPEG tagged the same way.
+        for orientation in [1, 3, 6, 8] {
+            let stub = try XCTUnwrap(ImageSource.stub(tiffWithThumbnail(small, orientation: orientation) as CFData, noLargerThan: 320), "orientation \(orientation)")
+            let tagged = try cornered(160, 120, orientation: orientation)
+            let source = try XCTUnwrap(CGImageSourceCreateWithData(tagged as CFData, nil))
+            let reference = try XCTUnwrap(CGImageSourceCreateThumbnailAtIndex(source, 0, [
+                kCGImageSourceCreateThumbnailFromImageAlways: true, kCGImageSourceThumbnailMaxPixelSize: 160,
+                kCGImageSourceCreateThumbnailWithTransform: true,
+            ] as CFDictionary))
+            XCTAssertEqual([stub.width, stub.height], [reference.width, reference.height], "orientation \(orientation)")
+            XCTAssertEqual(try colours(stub), try colours(reference), "orientation \(orientation)")
+            XCTAssertTrue(try colours(stub).contains("red"))
+        }
+        // Mirrored thumbnails are rare and left to ImageIO.
+        for orientation in [2, 4, 5, 7, 0, 9] {
+            XCTAssertNil(ImageSource.stub(tiffWithThumbnail(small, orientation: orientation) as CFData, noLargerThan: 320), "orientation \(orientation)")
+        }
+        // Larger than was asked for, it is no use as a quick answer.
+        XCTAssertNil(ImageSource.stub(tiffWithThumbnail(small, orientation: 1) as CFData, noLargerThan: 100))
+        // A length that runs past the end, or bytes that are not a JPEG, are not followed.
+        XCTAssertNil(ImageSource.stub(tiffWithThumbnail(small, orientation: 1, claimedLength: small.count + 1) as CFData, noLargerThan: 320))
+        XCTAssertNil(ImageSource.stub(tiffWithThumbnail(Data(repeating: 0x41, count: 4000), orientation: 1) as CFData, noLargerThan: 320))
+        XCTAssertNil(ImageSource.stub(tiffWithThumbnail(try picture("public.png", 160, 120), orientation: 1) as CFData, noLargerThan: 320), "a PNG where a JPEG belongs")
+        let whole = tiffWithThumbnail(small, orientation: 6)
+        for length in stride(from: 0, to: whole.count, by: 7) { XCTAssertNil(ImageSource.stub(whole.prefix(length) as CFData, noLargerThan: 320), "cut at \(length)") }
+        XCTAssertNil(ImageSource.stub(small as CFData, noLargerThan: 320), "a plain JPEG has no directories to read")
     }
 
     func testOnlyCameraFormatsAreDecoded() {

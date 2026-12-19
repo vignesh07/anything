@@ -134,6 +134,97 @@ enum ImageSource {
         return drawn && pixels.allSatisfy { $0 < 28 }
     }
 
+    /// The small thumbnail a TIFF-based RAW file keeps near its front, upright, or nil if there is
+    /// none this reads. ImageIO, asked for a RAW file's preview, takes the full-size one and scales
+    /// it down, 20 to 100 ms a file; the thumbnail is a few kilobytes and takes about one. It is
+    /// only looked for in the first two directories, where cameras put it.
+    static func stub(_ data: CFData, noLargerThan edge: Int) -> CGImage? {
+        let total = CFDataGetLength(data)
+        guard total >= 16, let start = CFDataGetBytePtr(data) else { return nil }
+        let bytes = UnsafeRawBufferPointer(start: start, count: total)
+        let little: Bool
+        switch (bytes[0], bytes[1]) {
+        case (0x49, 0x49): little = true
+        case (0x4D, 0x4D): little = false
+        default: return nil
+        }
+        func u16(_ o: Int) -> Int? {
+            guard o >= 0, o + 2 <= total else { return nil }
+            let a = Int(bytes[o]), b = Int(bytes[o + 1])
+            return little ? a | b << 8 : a << 8 | b
+        }
+        func u32(_ o: Int) -> Int? {
+            guard let a = u16(o), let b = u16(o + 2) else { return nil }
+            return little ? a | b << 16 : a << 16 | b
+        }
+        guard u16(2) == 42, var directory = u32(4) else { return nil }
+        var orientation = 1
+        var jpeg: Range<Int>?
+        var pixels: (range: Range<Int>, width: Int, height: Int)?
+        for index in 0..<2 {
+            guard directory > 0, let entries = u16(directory), entries <= 512 else { break }
+            var tags: [Int: Int] = [:]
+            for i in 0..<entries {
+                let at = directory + 2 + i * 12
+                guard let tag = u16(at), let type = u16(at + 2), let count = u32(at + 4) else { return nil }
+                // Only single short or long values matter here; three samples' bit depths are taken as 8 below.
+                guard count == 1 || tag == 0x0102, type == 3 || type == 4 else { continue }
+                if let value = type == 3 ? u16(at + 8) : u32(at + 8) { tags[tag] = count == 1 ? value : -1 }
+            }
+            if index == 0, let o = tags[0x0112] { orientation = o }
+            func within(_ offset: Int?, _ length: Int?) -> Range<Int>? {
+                guard let offset, let length, offset > 0, length >= 128, length <= 256 << 10, offset + length <= total else { return nil }
+                return offset..<(offset + length)
+            }
+            var found = within(tags[0x0201], tags[0x0202])
+            if found == nil, tags[0x0103] == 6 || tags[0x0103] == 7 { found = within(tags[0x0111], tags[0x0117]) }
+            if let found, found.count < jpeg?.count ?? .max { jpeg = found }
+            if tags[0x0103] == 1, tags[0x0115] == 3, tags[0x0106] == 2, let w = tags[0x0100], let h = tags[0x0101],
+               w >= 16, h >= 16, w <= 1024, h <= 1024, let range = within(tags[0x0111], tags[0x0117]), range.count == w * h * 3 {
+                pixels = (range, w, h)
+            }
+            guard let next = u32(directory + 2 + entries * 12) else { break }
+            directory = next
+        }
+        var image: CGImage?
+        if let jpeg, let part = CFDataCreateWithBytesNoCopy(nil, start + jpeg.lowerBound, jpeg.count, kCFAllocatorNull),
+           let source = CGImageSourceCreateWithData(part, [kCGImageSourceTypeIdentifierHint: "public.jpeg", kCGImageSourceShouldCache: false] as CFDictionary),
+           CGImageSourceGetType(source) as String? == "public.jpeg", let size = pixelSize(source), size.width <= 2048, size.height <= 2048 {
+            image = CGImageSourceCreateImageAtIndex(source, 0, nil)
+        }
+        if image == nil, let pixels, let provider = CGDataProvider(data: Data(bytes: start + pixels.range.lowerBound, count: pixels.range.count) as CFData) {
+            image = CGImage(width: pixels.width, height: pixels.height, bitsPerComponent: 8, bitsPerPixel: 24, bytesPerRow: pixels.width * 3,
+                            space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.none.rawValue),
+                            provider: provider, decode: nil, shouldInterpolate: true, intent: .defaultIntent)
+        }
+        guard let image, max(image.width, image.height) <= edge, min(image.width, image.height) >= 16 else { return nil }
+        return upright(image, orientation: orientation)
+    }
+
+    /// Turns a small image the way its orientation tag says. Mirrored ones are left to ImageIO.
+    private static func upright(_ image: CGImage, orientation: Int) -> CGImage? {
+        if orientation == 1 { return image }
+        guard [3, 6, 8].contains(orientation) else { return nil }
+        let w = image.width, h = image.height
+        let turned = orientation != 3
+        guard let ctx = CGContext(data: nil, width: turned ? h : w, height: turned ? w : h, bitsPerComponent: 8, bytesPerRow: 0,
+                                  space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue) else { return nil }
+        switch orientation {
+        case 3:
+            ctx.translateBy(x: CGFloat(w), y: CGFloat(h))
+            ctx.rotate(by: .pi)
+        case 6:
+            // Stored on its side with the top at the right: a quarter turn clockwise stands it up.
+            ctx.translateBy(x: 0, y: CGFloat(w))
+            ctx.rotate(by: -.pi / 2)
+        default:
+            ctx.translateBy(x: CGFloat(h), y: 0)
+            ctx.rotate(by: .pi / 2)
+        }
+        ctx.draw(image, in: CGRect(x: 0, y: 0, width: w, height: h))
+        return ctx.makeImage()
+    }
+
     /// The RAW type to try for bytes ImageIO took for TIFF, or nil if they look like an ordinary
     /// TIFF. `readable` says whether ImageIO found a picture in them as TIFF.
     ///
