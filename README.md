@@ -160,6 +160,47 @@ one. After scrolling all 50,000 photos the app itself holds 310 MB; with its
 helpers, which are charged for the 256 MB thumbnail cache, about 505 MB
 (`scripts/footprint.sh`, from an earlier run of the same test).
 
+**Against other viewers**
+
+`scripts/viewer-bench.swift` times any app from outside: it launches the app on a
+file, watches the app's window about fifty times a second, and reports when
+something is first drawn in it and how much memory the app and its helpers hold
+just after. The same stopwatch for every app, with nothing asked of the app being
+timed. Median of five warm launches on the same M5:
+
+| File | App | Launch to first content | Memory |
+| --- | --- | --- | --- |
+| 22 MP JPEG | Anything | 301 ms | 102 MB |
+| | Preview | 461 ms | 375 MB |
+| Nikon RAW (NEF, 24 MP) | Anything, the camera's stored preview | 292 ms | 108 MB |
+| | Preview, which develops the sensor data | 652 ms | 2,346 MB |
+| PDF, 2,000 pages of text | Anything | 293 ms | 154 MB |
+| | Skim 1.7 | 600 ms | 228 MB |
+| | Preview (2 of 5 runs readable) | 751 ms | 306 MB |
+| 1 GB log | Hex Fiend 2.18.1 | 260–325 ms | 82 MB |
+| | Anything | 315–337 ms | 56–96 MB |
+| | Sublime Text | 376 ms | 1,001 MB |
+| | klogg 24.11 | 515 ms | 229 MB |
+| 300 MB CSV | Anything | 301 ms | 115 MB |
+| | Sublime Text | 353 ms | 582 MB |
+| | Numbers | about 20 s, in 2 of 5 runs; nothing within 20 s in the other 3 | 3,768 MB |
+| 60 MB JSON | Anything | 342 ms | 190 MB |
+| | Sublime Text | 343 ms | 521 MB |
+| | TextEdit | about 19 s, in 2 of 5 runs; nothing within 20 s in the other 3 | 4,277 MB |
+
+What this does and does not show. "First content" is the moment the middle of
+the window stops being one flat colour, which is not the same as the file being
+ready: Sublime Text and klogg draw while still loading or indexing, and no check
+was made of when each app could reach the last line. The stopwatch resolves about
+20 ms and runs differ by 30, so Anything and Sublime Text on JSON are a tie, and
+Hex Fiend is ahead of Anything on the log in time and close in memory. Hex Fiend
+shows bytes and builds no line index. The RAW row compares different work, as it
+says. Where a range is given, separate sets of five gave those medians. No photo
+viewer other than Preview was timed: ApolloOne, FastRawViewer and Photo Mechanic
+would be the ones to beat, and the script will time any of them the same way if
+you have them. Files were generated, apart from the RAW file and the JPEG made
+from one.
+
 Read these with care. Everything was cached, so this measures memory speed, not
 disk. From a cold cache the SSD is the limit: indexing the same 4.29 GB log
 straight from disk took 1,182 ms (3.6 GB/s) against 37 ms warm. `scripts/cold-bench.sh`
