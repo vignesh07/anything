@@ -97,6 +97,9 @@ public enum Thumbnailer {
     private static func finish(_ status: ThumbStatus, _ image: CGImage, _ edge: Int, _ width: Int, _ height: Int) -> Result {
         // ImageIO was asked for at most `edge`; a decoder that answers with more is not believed.
         guard image.width <= edge, image.height <= edge, let surface = Raster.surface(image) else { return (.failed, nil, width, height) }
+        // A file that states no size, as RAW from a camera macOS cannot develop, is as large as
+        // what can be shown of it.
+        if width <= 0 || height <= 0 { return (status, surface, image.width, image.height) }
         return (status, surface, width, height)
     }
 }

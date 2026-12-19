@@ -172,14 +172,14 @@ enum SelfTest {
                 let small = thumbnail(url, 320, embeddedOnly: true)
                 let smallEdge = validSurface(small?.surface, maxEdge: 320).map { max($0.width, $0.height) } ?? 0
                 check("raw \(name): the camera's preview is found from the bytes alone",
-                      small?.status == ThumbStatus.embedded.rawValue && smallEdge == 320, "status \(small?.status ?? -1), edge \(smallEdge)")
+                      small?.status == ThumbStatus.embedded.rawValue && smallEdge == 320 && (small?.width ?? 0) > 0 && (small?.height ?? 0) > 0, "status \(small?.status ?? -1), edge \(smallEdge)")
                 // Larger than any preview a camera stores at this size, so the sensor data is developed
                 // wherever macOS can develop it.
                 let large = thumbnail(url, 8192)
                 let largeEdge = validSurface(large?.surface, maxEdge: 8192).map { max($0.width, $0.height) } ?? 0
                 let stated = max(large?.width ?? 0, large?.height ?? 0)
                 check("raw \(name): shown at full size in the sandbox",
-                      large?.status == ThumbStatus.decoded.rawValue && largeEdge > 600 && (stated == 0 || largeEdge * 100 >= stated * 97),
+                      large?.status == ThumbStatus.decoded.rawValue && largeEdge > 600 && largeEdge * 100 >= stated * 97,
                       "status \(large?.status ?? -1), edge \(largeEdge) of \(stated)")
             }
 

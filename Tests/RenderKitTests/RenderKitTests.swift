@@ -1506,6 +1506,9 @@ final class ThumbnailTests: XCTestCase {
             XCTAssertEqual(preview.surface.map { max($0.width, $0.height) }, 320, "\(name): the stub at the front of the file is not the preview")
             let sharp = Thumbnailer.make(fd: Darwin.open(url.path, O_RDONLY), maxPixel: 1024, embeddedOnly: false)
             XCTAssertEqual(sharp.status, .decoded, name)
+            for made in [preview, sharp] {
+                XCTAssertTrue(made.width > 0 && made.height > 0, "\(name): a picture that is shown has a size")
+            }
             XCTAssertGreaterThan(sharp.surface.map { max($0.width, $0.height) } ?? 0, 600, name)
             let doc = try Document(file: try MappedFile(fd: Darwin.open(url.path, O_RDONLY)), name: "")
             XCTAssertEqual(doc.info.kind, "image", name)
