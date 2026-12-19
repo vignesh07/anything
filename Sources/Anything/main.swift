@@ -46,8 +46,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        Trace.mark("did finish launching")
         NSApp.mainMenu = makeMenu()
         applyAppearance()
+        Trace.mark("menu built")
         if CommandLine.arguments.contains("--selftest") { return SelfTest.run() }
         if CommandLine.arguments.contains("--uitest") { return UITest.run() }
         if DocumentWindowController.all.isEmpty { showBrowser() }
@@ -76,10 +78,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
     /// It goes to the window that shows the place.
     func open(_ urls: [URL], scope: ScopedAccess? = nil) {
         for url in urls {
+            Trace.mark("asked to open \(url.lastPathComponent)")
             // Remembered while the app has access to it, which for a place the user chose lasts until the app quits.
             RecentPlaces.note(url, holding: scope)
+            Trace.mark("noted as a recent place")
             // The system's own list, which is what the Dock shows.
             if !UITest.running { NSDocumentController.shared.noteNewRecentDocumentURL(url) }
+            Trace.mark("told the system's recent list")
             if let existing = DocumentWindowController.all.first(where: { !$0.isStart && $0.url == url }) {
                 // Already open: bring its tab forward rather than opening it twice.
                 existing.window?.makeKeyAndOrderFront(nil)
@@ -97,6 +102,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
             let host = front?.window
             let controller = DocumentWindowController(url: url)
             controller.hold(scope)
+            controller.takeAnswers()
             if opensInTabs, let host, let window = controller.window {
                 host.addTabbedWindow(window, ordered: .above)
                 window.makeKeyAndOrderFront(nil)
@@ -107,6 +113,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
                 controller.showWindow(nil)
                 if !opensInTabs { controller.window?.tabbingMode = .automatic }
             }
+            Trace.mark("window shown")
         }
     }
 
@@ -314,6 +321,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
 // Windows are never restored, so macOS must not hold launch behind its
 // "reopen windows after an unexpected quit?" prompt.
 UserDefaults.standard.register(defaults: ["ApplePersistenceIgnoreState": true, "NSQuitAlwaysKeepsWindows": false])
+Trace.mark("main")
+// The first renderer is launched while AppKit starts up, unless this run is a test of what the renderers do when first needed.
+if !CommandLine.arguments.contains("--selftest"), !CommandLine.arguments.contains("--uitest") { Renderer.shared.warm() }
 let app = NSApplication.shared
 let delegate = AppDelegate()
 app.delegate = delegate

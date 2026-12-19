@@ -91,6 +91,10 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTo
             contentRect: NSRect(x: 0, y: 0, width: 980, height: 720),
             styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: true)
         super.init(window: window)
+        Trace.mark("window made")
+        // A file starts on its way to a renderer now, while the rest of the window is put together:
+        // the answer cannot be acted on before this returns, and by then there is somewhere to show it.
+        if !isStart { load() }
         window.delegate = self
         window.title = name
         window.representedURL = url
@@ -102,6 +106,7 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTo
         window.toolbarStyle = .unified
         window.center()
         window.setFrameAutosaveName("Document")
+        Trace.mark("window configured")
 
         navControl.target = self
         navControl.action = #selector(navClicked)
@@ -118,11 +123,13 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTo
         search.searchField.action = #selector(findNext(_:))
         search.searchField.sendsWholeSearchString = true
 
+        Trace.mark("controls configured")
         let toolbar = NSToolbar(identifier: "document")
         toolbar.delegate = self
         toolbar.displayMode = .iconOnly
         toolbar.centeredItemIdentifiers = [Self.modeItem]
         window.toolbar = toolbar
+        Trace.mark("toolbar attached")
 
         let root = DropView(frame: window.contentLayoutRect)
         dropTarget = root
@@ -196,7 +203,7 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTo
         NotificationCenter.default.addObserver(
             self, selector: #selector(placesChanged), name: RecentPlaces.didChange, object: nil)
         Self.all.append(self)
-        load()
+        if isStart { load() }
     }
 
     required init?(coder: NSCoder) { fatalError() }
@@ -249,7 +256,10 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTo
         { [weak self] text in
             self?.statusLabel.stringValue = note.map { "\(text)  ·  \($0)" } ?? text
             // Placeholder states end with an ellipsis; anything else means content is on screen.
-            if let self, self.firstContent == nil, !text.isEmpty, !text.hasSuffix("…") { self.firstContent = Self.processAge() }
+            if let self, self.firstContent == nil, !text.isEmpty, !text.hasSuffix("…") {
+                self.firstContent = Self.processAge()
+                Trace.mark("first content reported")
+            }
         }
     }
 
@@ -382,6 +392,7 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTo
     }
 
     private func load() {
+        Trace.mark("load")
         generation += 1
         let gen = generation
         docID = 0
@@ -403,6 +414,13 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTo
         // network share even asking whether a file exists can block for a long time.
         let target = url
         let approved = downloadApproved == url
+        // The renderer is chosen now so that the file can go to it straight from the thread that
+        // opens it. The main thread may be busy building this very window.
+        let reserved = Renderer.shared.reserve { [weak self] in
+            // The renderer died while opening this file: try again, which picks a healthy one.
+            guard let self, gen == self.generation, self.docID == 0 else { return }
+            self.recover()
+        }
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             var st = stat()
             let exists = stat(target.path, &st) == 0
@@ -411,16 +429,34 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTo
             // Browsing past one must not trigger that, so it waits for an explicit click.
             let cloudOnly = exists && st.st_flags & UInt32(SF_DATALESS) != 0 && !approved
             let opened: Result<FileHandle, Error>? = exists && !isFolder && !cloudOnly ? Result { try FileHandle(forReadingFrom: target) } : nil
+            if case .success(let handle)? = opened {
+                Trace.mark("file opened, sent to a renderer")
+                reserved.send(handle, name: target.lastPathComponent) { id, data, error in
+                    guard let self else {
+                        if id != 0 { DispatchQueue.main.async { Renderer.shared.proxy.close(id) } }
+                        return
+                    }
+                    self.answerLock.lock()
+                    self.answers.append((id, data, error, gen))
+                    self.answerLock.unlock()
+                    DispatchQueue.main.async { self.takeAnswers() }
+                }
+            }
             DispatchQueue.main.async {
-                guard let self, gen == self.generation else { return }
+                guard let self else { return reserved.cancel() }
+                if case .success? = opened {
+                    // Test seam: runs once, after the request has left and before its reply is handled.
+                    let hook = self.testAfterSend
+                    self.testAfterSend = nil
+                    hook?()
+                    return
+                }
+                reserved.cancel()
+                guard gen == self.generation else { return }
                 if !exists { return self.showMessage("questionmark.folder", "File not found", target.path) }
                 if isFolder { return self.showFolder() }
                 if cloudOnly { return self.showCloudPrompt(bytes: Int64(st.st_size)) }
-                switch opened {
-                case .success(let handle): self.send(handle, gen: gen)
-                case .failure(let error): self.showMessage("lock", "Can’t open this file", error.localizedDescription)
-                case nil: break
-                }
+                if case .failure(let error)? = opened { self.showMessage("lock", "Can’t open this file", error.localizedDescription) }
             }
         }
     }
@@ -593,6 +629,7 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTo
     }
 
     private func finish(_ id: Int, _ info: DocInfo) {
+        Trace.mark("renderer answered: \(info.kind)")
         self.docID = id
         self.info = info
         let inside = location.members.isEmpty ? "" : "  ·  inside \(url.lastPathComponent)"
@@ -620,30 +657,33 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTo
         load()
     }
 
-    private func send(_ handle: FileHandle, gen: Int) {
-        let proxy = Renderer.shared.proxy { [weak self] in
-            // The renderer died while opening this file: try again, which picks a healthy one.
-            guard let self, gen == self.generation, self.docID == 0 else { return }
-            self.recover()
+    /// Answers from renderers that the main thread has not got to yet.
+    private let answerLock = NSLock()
+    private var answers: [(id: Int, data: Data?, error: String?, gen: Int)] = []
+
+    /// Acts on any answer that has come in. Called when one arrives, and also just before the
+    /// window is first shown: an answer that came while the window was being built is then on
+    /// screen in the window's first frame, not its second.
+    func takeAnswers() {
+        answerLock.lock()
+        let waiting = answers
+        answers = []
+        answerLock.unlock()
+        for answer in waiting { opened(answer.id, answer.data, answer.error, gen: answer.gen) }
+    }
+
+    /// The renderer's answer to being sent a file.
+    private func opened(_ id: Int, _ data: Data?, _ error: String?, gen: Int) {
+        // The window moved on (another file, or closed) while this one was opening. The renderer
+        // still opened it, so it must be told to let go, or the mapping and its index thread leak.
+        guard gen == generation else {
+            if id != 0 { Renderer.shared.proxy.close(id) }
+            return
         }
-        proxy.open(handle, name: url.lastPathComponent) { [weak self] id, data, error in
-            DispatchQueue.main.async {
-                // The window moved on (another file, or closed) while this one was opening. The renderer
-                // still opened it, so it must be told to let go, or the mapping and its index thread leak.
-                guard let self, gen == self.generation else {
-                    if id != 0 { Renderer.shared.proxy.close(id) }
-                    return
-                }
-                guard id != 0, let data, let info = try? JSONDecoder().decode(DocInfo.self, from: data) else {
-                    return self.showMessage("exclamationmark.triangle", "Can’t read this file", error ?? "Unknown error")
-                }
-                self.arrive(id, info, depth: 0, gen: gen)
-            }
+        guard id != 0, let data, let info = try? JSONDecoder().decode(DocInfo.self, from: data) else {
+            return showMessage("exclamationmark.triangle", "Can’t read this file", error ?? "Unknown error")
         }
-        // Test seam: runs once, right after the request leaves and before its reply can arrive.
-        let hook = testAfterSend
-        testAfterSend = nil
-        hook?()
+        arrive(id, info, depth: 0, gen: gen)
     }
 
     private func attach(_ tree: FolderSidebar) {
@@ -854,6 +894,7 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTo
         view.autoresizingMask = [.width, .height]
         container.addSubview(view)
         content = view
+        Trace.mark("installed \(type(of: view))")
         // When the sidebar has the keyboard, it keeps it: arrowing through files must not lose focus.
         let inSidebar = (window?.firstResponder as? NSView)?.isDescendant(of: sidebarHost) ?? false
         if !inSidebar { window?.makeFirstResponder(view) }

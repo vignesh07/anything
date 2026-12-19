@@ -145,6 +145,9 @@ func family() -> Set<pid_t> {
     return pids
 }
 
+// An app that is already open belongs to whoever opened it, with whatever they have in it.
+guard running().isEmpty else { print("SKIPPED \(appURL.deletingPathExtension().lastPathComponent): already running, and this would quit it"); exit(3) }
+
 var rows: [(window: Double, content: Double, settled: Double, memory: Double)] = []
 for run in 0..<runs {
     quit()
@@ -175,13 +178,20 @@ for run in 0..<runs {
         usleep(8_000)
     }
     usleep(300_000)
-    let memory = footprintMB(family())
+    let processes = family()
+    if ProcessInfo.processInfo.environment["BENCH_VERBOSE"] != nil {
+        for pid in processes.sorted() { print(String(format: "    pid %d  %.0f MB", pid, footprintMB([pid]))) }
+    }
+    // One at a time: asked about several, the tool adds a line for their total, which would count everything twice.
+    let memory = processes.reduce(0) { $0 + footprintMB([$1]) }
     let row = (windowAt.map { $0 - start } ?? -1, contentAt.map { $0 - start } ?? -1, lastChange - start, memory)
-    rows.append(row)
+    if row.1 >= 0 { rows.append(row) }
     print(String(format: "run %d  window %5.0f  content %5.0f  settled %5.0f  memory %5.0f MB  (%d frames read, %d not)", run + 1, row.0, row.1, row.2, row.3, frames, missed))
+    if row.1 < 0 { print("       not counted: " + (windowAt == nil ? "no window appeared in 20 s" : frames == 0 ? "the window could not be read" : "nothing was drawn in the window in 20 s")) }
 }
 quit()
 func median(_ v: [Double]) -> Double { let s = v.sorted(); return s[s.count / 2] }
-print(String(format: "MEDIAN %@ | %@ | window %.0f ms | content %.0f ms | settled %.0f ms | memory %.0f MB",
-             appURL.deletingPathExtension().lastPathComponent, fileURL.lastPathComponent,
+guard !rows.isEmpty else { print("NO RESULT \(appURL.deletingPathExtension().lastPathComponent) | \(fileURL.lastPathComponent) | no run showed content within 20 s"); exit(1) }
+print(String(format: "MEDIAN of %d %@ | %@ | window %.0f ms | content %.0f ms | settled %.0f ms | memory %.0f MB",
+             rows.count, appURL.deletingPathExtension().lastPathComponent, fileURL.lastPathComponent,
              median(rows.map(\.window)), median(rows.map(\.content)), median(rows.map(\.settled)), median(rows.map(\.memory))))

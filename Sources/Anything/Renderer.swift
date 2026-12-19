@@ -93,6 +93,60 @@ final class Renderer {
         connection(member).remoteObjectProxyWithErrorHandler { _ in DispatchQueue.main.async(execute: onError) } as! RendererXPC
     }
 
+    /// A renderer chosen for a document before its file has been opened, so that the file can be
+    /// sent from whichever thread opens it, without coming back to the main thread first. While a
+    /// window is being built the main thread is busy for tens of milliseconds; the renderer can
+    /// be reading the file for all of them.
+    final class Reservation {
+        private let member: Member
+        private let remote: RendererXPC
+        private let lock = NSLock()
+        private var settled = false
+
+        fileprivate init(_ member: Member, _ remote: RendererXPC) {
+            self.member = member
+            self.remote = remote
+        }
+
+        private func settle() -> Bool {
+            lock.lock()
+            defer { lock.unlock() }
+            if settled { return false }
+            settled = true
+            return true
+        }
+
+        /// From any thread. Does nothing if the reservation was already used or given up.
+        func send(_ file: FileHandle, name: String, reply: @escaping (Int, Data?, String?) -> Void) {
+            guard settle() else { return }
+            let member = member
+            remote.open(file, name: name) { id, info, error in
+                if id == 0 { DispatchQueue.main.async { member.openDocuments = max(0, member.openDocuments - 1) } }
+                reply(Renderer.handle(id, in: member.index), info, error)
+            }
+        }
+
+        /// From the main thread: the file turned out not to be one to send.
+        func cancel() {
+            guard settle() else { return }
+            member.openDocuments = max(0, member.openDocuments - 1)
+        }
+    }
+
+    /// From the main thread. The document counts against its renderer from now, so that files
+    /// opened together still spread out.
+    func reserve(onError: @escaping () -> Void) -> Reservation {
+        let member = memberForNewDocument()
+        member.openDocuments += 1
+        return Reservation(member, remote(member, onError))
+    }
+
+    /// Starts a renderer before there is anything to give it. The first file opened is then not
+    /// kept waiting for the process to be launched.
+    func warm() {
+        (connection(memberForNewDocument()).remoteObjectProxyWithErrorHandler { _ in } as! RendererXPC).openCount { _ in }
+    }
+
     /// Replies arrive on a background queue, and never arrive if the renderer dies.
     var proxy: RendererXPC { proxy(onError: {}) }
 
