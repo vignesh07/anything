@@ -214,6 +214,8 @@ final class FolderSidebar: NSView, NSOutlineViewDataSource, NSOutlineViewDelegat
         (0..<outline.numberOfRows).compactMap { outline.item(atRow: $0) as? Node }.filter { $0 !== heading }.map(\.url.lastPathComponent)
     }
 
+    var testSelectedName: String? { (outline.item(atRow: outline.selectedRow) as? Node)?.url.lastPathComponent }
+
     /// Gives the tree the keyboard, as a click in it would.
     func testFocus() { window?.makeFirstResponder(outline) }
     var testHasFocus: Bool { (window?.firstResponder as? NSView)?.isDescendant(of: self) ?? false }

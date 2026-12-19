@@ -33,7 +33,9 @@ Drop a file or folder anywhere on a window to open it. Files open as tabs of one
 window (File ▸ Open Files in Tabs turns that off). Launched by itself, the app goes
 back to the file or folder you last opened (File ▸ Reopen Last Location at Launch
 turns that off); otherwise it opens an empty window that lists your recent places,
-which are also under File ▸ Open Recent.
+which are also under File ▸ Open Recent. A file opened by itself can be given the
+sidebar of the folder it is in (View ▸ Show Sidebar); the app has to ask you for
+that folder once, because being handed a file does not let it see the file's neighbours.
 Each window keeps a history: Back ⌘[, Forward ⌘], Enclosing Folder ⌘↑.
 Any file can be switched to Text or Hex (⌘2, ⌘3). UTF-16 text and classic Mac
 line endings are converted for reading; Hex always shows the file's real bytes. Light and dark follow the

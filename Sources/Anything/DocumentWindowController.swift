@@ -251,6 +251,10 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTo
     var testDropTarget: DropView? { dropTarget }
     var testSidebar: FolderSidebar? { sidebar }
     var testAfterSend: (() -> Void)?
+    /// Stands in for the sandbox's answer to whether a folder can be read as things are.
+    var testListable: ((URL) -> Bool)?
+    /// Stands in for the user at the panel that asks for a folder: the folder chosen, or nil to cancel.
+    var testAnswer: ((NSOpenPanel) -> URL?)?
     var testCanGoBack: Bool { !backStack.isEmpty }
     var testKeptCount: Int { kept.count }
     var testFolderModel: FolderModel? { folderModel }
@@ -695,8 +699,59 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTo
         if let parent = parentLocation { go(to: parent) }
     }
 
+    /// A single file was opened, so there is no sidebar: the app was given the file and not the
+    /// folder around it. This attaches one rooted at that folder, with the file selected and left
+    /// as it is. The folder is asked for only if nothing already lets the app read it.
+    private func showEnclosingFolder() {
+        guard !isStart, sidebar == nil else { return }
+        let file = url, folder = url.deletingLastPathComponent()
+        let attach: (URL, ScopedAccess?) -> Void = { [weak self] root, scope in
+            guard let self, self.sidebar == nil, self.url == file else { return }
+            self.hold(scope)
+            self.attach(FolderSidebar(root: root) { [weak self] target, _ in self?.navigate(to: target) })
+            let inside = RecentPlaces.path(of: file).hasPrefix(RecentPlaces.path(of: root) + "/")
+            if inside { self.sidebar?.reveal(file) }
+        }
+        let listable = testListable ?? { folder in
+            guard let open = opendir(folder.path) else { return false }
+            closedir(open)
+            return true
+        }
+        DispatchQueue.global(qos: .userInitiated).async {
+            // It may be readable as things are: inside a folder opened earlier, or the app's own.
+            let readable = listable(folder)
+            DispatchQueue.main.async { [weak self] in
+                if readable { return attach(folder, nil) }
+                // Or inside a folder the app holds a bookmark to.
+                guard let place = RecentPlaces.covering(folder) else { self?.askForFolder(folder, then: attach); return }
+                RecentPlaces.resolve(place) { scope in
+                    if let scope { attach(folder, scope) } else { self?.askForFolder(folder, then: attach) }
+                }
+            }
+        }
+    }
+
+    private func askForFolder(_ folder: URL, then attach: @escaping (URL, ScopedAccess?) -> Void) {
+        let panel = NSOpenPanel()
+        panel.directoryURL = folder
+        panel.canChooseFiles = false
+        panel.canChooseDirectories = true
+        panel.allowsMultipleSelection = false
+        panel.prompt = "Show Sidebar"
+        panel.message = "Anything is sandboxed, so it can list the folder this file is in only if you choose that folder here."
+        let chosen: (URL?) -> Void = { root in
+            guard let root else { return }
+            // Remembered, so it is not asked for again, but behind the file: the place to go back to at launch is still the file.
+            RecentPlaces.note(root, first: false)
+            attach(root, nil)
+        }
+        if let answer = testAnswer { return chosen(answer(panel)) }
+        guard let window else { return }
+        panel.beginSheetModal(for: window) { chosen($0 == .OK ? panel.url : nil) }
+    }
+
     @objc func toggleSidebar(_ sender: Any?) {
-        guard sidebar != nil, let width = sidebarWidth else { return }
+        guard sidebar != nil, let width = sidebarWidth else { return showEnclosingFolder() }
         width.constant = width.constant > 0 ? 0 : Self.sidebarDefaultWidth
         sidebarHost.isHidden = width.constant == 0
     }
@@ -835,7 +890,8 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTo
         case #selector(goUp(_:)): return parentLocation != nil
         case #selector(toggleSidebar(_:)):
             item.title = (sidebarWidth?.constant ?? 0) > 0 ? "Hide Sidebar" : "Show Sidebar"
-            return sidebar != nil
+            // A single file has no sidebar, and is given one by asking for it.
+            return sidebar != nil || !isStart
         case #selector(showPreview(_:)):
             item.title = showsFolder ? "List" : "Preview"
             item.state = showsFolder ? (folderMode == .list ? .on : .off) : mode == .preview && ready ? .on : .off

@@ -919,6 +919,87 @@ enum UITest {
             }
             if let reopenChoice { UserDefaults.standard.set(reopenChoice, forKey: "ReopenLastLocation") } else { UserDefaults.standard.removeObject(forKey: "ReopenLastLocation") }
 
+            // --- A single file has no sidebar until one is asked for
+            let loneDir = tmp.appendingPathComponent("ui-lone")
+            try? FileManager.default.removeItem(at: loneDir)
+            try? FileManager.default.createDirectory(at: loneDir, withIntermediateDirectories: true)
+            for name in ["a.txt", "b.txt", "c.txt"] { try? Data("\(name)\n".utf8).write(to: loneDir.appendingPathComponent(name)) }
+            let loneFile = loneDir.appendingPathComponent("b.txt")
+            let sidebarItem = main { NSApp.mainMenu?.items.compactMap(\.submenu).first { $0.title == "View" }?.items.first { $0.action == #selector(DocumentWindowController.toggleSidebar(_:)) } }
+            main { RecentPlaces.clear() }
+            let lone = open(loneFile)
+            if let sidebarItem, let page = content(lone, TextRowsView.self), wait({ page.testReady && lone.testDocument != 0 }) {
+                let document = main { lone.testDocument }
+                check("sidebar: a single file opens without one, and Show Sidebar is offered",
+                      main { lone.testSidebar == nil && lone.validateMenuItem(sidebarItem) && sidebarItem.title == "Show Sidebar" })
+                // The sandbox says no and no bookmark reaches the folder: the user is asked, and here declines.
+                var panels: [(folder: String?, message: String, folders: Bool, files: Bool, many: Bool)] = []
+                main {
+                    lone.testListable = { _ in false }
+                    lone.testAnswer = { panel in
+                        panels.append((panel.directoryURL?.path, panel.message ?? "", panel.canChooseDirectories, panel.canChooseFiles, panel.allowsMultipleSelection))
+                        return nil
+                    }
+                    lone.toggleSidebar(nil)
+                }
+                check("sidebar: the folder is asked for with a panel pointed at it, which says why in one sentence",
+                      wait { panels.count == 1 } && main { panels[0].folder == loneDir.path && panels[0].folders && !panels[0].files && !panels[0].many
+                          && panels[0].message.contains("sandboxed") && panels[0].message.hasSuffix(".") && panels[0].message.filter { $0 == "." }.count == 1 },
+                      "\(main { panels })")
+                check("sidebar: declining leaves the window as it was", main { lone.testSidebar == nil && lone.testContent === page && RecentPlaces.all.isEmpty })
+                // Asked again, and this time given the folder.
+                main {
+                    RecentPlaces.note(loneFile)
+                    lone.testAnswer = { _ in loneDir }
+                    lone.toggleSidebar(nil)
+                }
+                check("sidebar: approved, it is rooted at the folder with the open file selected",
+                      wait { lone.testSidebar?.testVisibleNames == ["a.txt", "b.txt", "c.txt"] && lone.testSidebar?.testSelectedName == "b.txt" }
+                          && main { lone.testSidebar?.root.url.path == loneDir.path && sidebarItem.title == "Show Sidebar" && lone.validateMenuItem(sidebarItem) && sidebarItem.title == "Hide Sidebar" },
+                      "names=\(main { lone.testSidebar?.testVisibleNames ?? [] }) selected=\(main { lone.testSidebar?.testSelectedName ?? "none" })")
+                check("sidebar: the document was not reloaded",
+                      main { lone.testDocument == document && lone.testContent === page && lone.url == loneFile && !lone.testCanGoBack })
+                check("sidebar: the folder is remembered behind the file, which is still the place to reopen",
+                      wait { RecentPlaces.all.map(\.name) == ["b.txt", "ui-lone"] }, "places=\(places())")
+                main { lone.testSidebar?.testSelect(named: "c.txt") }
+                check("sidebar: and it browses, like the sidebar of a folder that was opened",
+                      wait { lone.url.lastPathComponent == "c.txt" && lone.testContent is TextRowsView && lone.testCanGoBack }
+                          && main { lone.goUp(nil); return true } && content(lone, FolderContentView.self) != nil)
+            } else {
+                check("sidebar: a single file to start from", false)
+            }
+            shut(lone)
+            // A bookmark already reaches the folder: it is used, and nobody is asked.
+            let covered = open(loneDir.appendingPathComponent("a.txt"))
+            if content(covered, TextRowsView.self) != nil {
+                var asked = false
+                main {
+                    covered.testListable = { _ in false }
+                    covered.testAnswer = { _ in asked = true; return nil }
+                    covered.toggleSidebar(nil)
+                }
+                check("sidebar: a folder a bookmark reaches is attached without asking, through that bookmark",
+                      wait { covered.testSidebar?.testSelectedName == "a.txt" } && main { !asked } && ScopedAccess.live == scopesBefore + 1,
+                      "asked=\(main { asked }) held=\(ScopedAccess.live - scopesBefore)")
+            }
+            shut(covered)
+            check("sidebar: closing the window gives that access back", wait { ScopedAccess.live == scopesBefore })
+            // The sandbox already lets the folder be read, as it does here in the app's own container: nothing is needed.
+            main { RecentPlaces.clear() }
+            let free = open(loneDir.appendingPathComponent("c.txt"))
+            if content(free, TextRowsView.self) != nil {
+                var asked = false
+                main {
+                    free.testAnswer = { _ in asked = true; return nil }
+                    free.toggleSidebar(nil)
+                }
+                check("sidebar: a folder the app can already read is attached without asking and without a bookmark",
+                      wait { free.testSidebar?.testSelectedName == "c.txt" } && main { !asked && RecentPlaces.all.isEmpty } && ScopedAccess.live == scopesBefore)
+                main { free.toggleSidebar(nil) }
+                check("sidebar: once there, the same command hides it", main { free.testSidebar?.superview?.isHidden == true })
+            }
+            shut(free)
+
             // --- Folder: lists contents, folders first
             let folder = tmp.appendingPathComponent("ui-folder")
             try? FileManager.default.removeItem(at: folder)
