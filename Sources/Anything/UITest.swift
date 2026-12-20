@@ -356,7 +356,8 @@ enum UITest {
             /// A window the size the checks below assume: four 160-point tiles across beside the sidebar.
             func size(_ c: DocumentWindowController, _ width: CGFloat = 980, _ height: CGFloat = 720) {
                 main {
-                    c.window?.setContentSize(NSSize(width: width, height: height))
+                    // The sizes checks ask for are of the space a file is shown in, which the path bar is not part of.
+                    c.window?.setContentSize(NSSize(width: width, height: height + (DocumentWindowController.showsPathBar ? PathBar.height : 0)))
                     c.window?.layoutIfNeeded()
                 }
             }
@@ -2010,6 +2011,24 @@ enum UITest {
                     RecentPlaces.clear()
                 }
                 check("browse: Clear Menu forgets what was allowed as well", main { RecentPlaces.roots.isEmpty })
+                // The path along the bottom: where this is, and a way up to any folder above it.
+                let pathDoc = open(estate.appendingPathComponent("wing/room/key.txt"))
+                if content(pathDoc, TextRowsView.self) != nil {
+                    check("path: the bar ends with the folders down to the file and the file itself",
+                          main { Array(pathDoc.testPath.suffix(4)) } == ["ui-estate", "wing", "room", "key.txt"], "\(main { pathDoc.testPath })")
+                    let toWing = main { pathDoc.testPath.count - 3 }
+                    main { pathDoc.testChoosePathStep(toWing) }
+                    check("path: a click on a folder above goes to it", wait { pathDoc.url.lastPathComponent == "wing" && pathDoc.testContent is FolderContentView },
+                          "at \(main { pathDoc.url.lastPathComponent })")
+                    check("path: and the bar now ends there", wait { pathDoc.testPath.last == "wing" }, "\(main { pathDoc.testPath })")
+                    let item = NSMenuItem(title: "", action: #selector(DocumentWindowController.togglePathBar(_:)), keyEquivalent: "")
+                    let shown = main { DocumentWindowController.showsPathBar }
+                    check("path: the View menu offers to hide it", main { pathDoc.validateMenuItem(item) && item.title == (shown ? "Hide Path Bar" : "Show Path Bar") })
+                    main { pathDoc.togglePathBar(nil) }
+                    check("path: hidden, and the choice is kept", main { DocumentWindowController.showsPathBar != shown })
+                    main { pathDoc.togglePathBar(nil) }
+                }
+                shut(pathDoc)
                 // A file opened on its own, as from Finder, comes with its folder's tree when that folder can be read.
                 main { DocumentWindowController.attachesSidebarUnasked = true }
                 let withTree = open(estate.appendingPathComponent("gate.txt"))

@@ -62,6 +62,12 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTo
     private let shield = NSButton()
     private let container = NSView()
     private let statusLabel = NSTextField(labelWithString: "")
+    private let pathBar = PathBar()
+    private var pathBarHeight: NSLayoutConstraint?
+    static var showsPathBar: Bool {
+        get { UserDefaults.standard.object(forKey: "ShowPathBar") as? Bool ?? true }
+        set { UserDefaults.standard.set(newValue, forKey: "ShowPathBar") }
+    }
     private var content: NSView?
     private var dropTarget: DropView?
     private let modeControl = NSSegmentedControl(
@@ -151,7 +157,12 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTo
         statusLabel.textColor = .secondaryLabelColor
         statusLabel.lineBreakMode = .byTruncatingTail
         statusLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        for v in [container, bar, divider, statusLabel, shield, sidebarHost] { v.translatesAutoresizingMaskIntoConstraints = false }
+        for v in [container, bar, divider, statusLabel, shield, sidebarHost, pathBar] { v.translatesAutoresizingMaskIntoConstraints = false }
+        root.addSubview(pathBar)
+        pathBar.onChoose = { [weak self] index in self?.goToPathStep(index) }
+        let pathHeight = pathBar.heightAnchor.constraint(equalToConstant: Self.showsPathBar ? PathBar.height : 0)
+        pathBarHeight = pathHeight
+        pathBar.isHidden = !Self.showsPathBar
         root.addSubview(sidebarHost)
         let width = sidebarHost.widthAnchor.constraint(equalToConstant: 0)
         sidebarWidth = width
@@ -175,15 +186,19 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTo
             container.topAnchor.constraint(equalTo: root.topAnchor),
             sidebarHost.topAnchor.constraint(equalTo: root.topAnchor),
             sidebarHost.leadingAnchor.constraint(equalTo: root.leadingAnchor),
-            sidebarHost.bottomAnchor.constraint(equalTo: bar.topAnchor),
+            sidebarHost.bottomAnchor.constraint(equalTo: pathBar.topAnchor),
             width,
+            pathBar.leadingAnchor.constraint(equalTo: root.leadingAnchor),
+            pathBar.trailingAnchor.constraint(equalTo: root.trailingAnchor),
+            pathBar.bottomAnchor.constraint(equalTo: bar.topAnchor),
+            pathHeight,
             sidebarEdge.centerXAnchor.constraint(equalTo: sidebarHost.trailingAnchor),
             sidebarEdge.widthAnchor.constraint(equalToConstant: 9),
             sidebarEdge.topAnchor.constraint(equalTo: root.topAnchor),
-            sidebarEdge.bottomAnchor.constraint(equalTo: bar.topAnchor),
+            sidebarEdge.bottomAnchor.constraint(equalTo: pathBar.topAnchor),
             container.leadingAnchor.constraint(equalTo: sidebarHost.trailingAnchor),
             container.trailingAnchor.constraint(equalTo: root.trailingAnchor),
-            container.bottomAnchor.constraint(equalTo: bar.topAnchor),
+            container.bottomAnchor.constraint(equalTo: pathBar.topAnchor),
             bar.leadingAnchor.constraint(equalTo: root.leadingAnchor),
             bar.trailingAnchor.constraint(equalTo: root.trailingAnchor),
             bar.bottomAnchor.constraint(equalTo: root.bottomAnchor),
@@ -1007,7 +1022,64 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTo
 
     var testOpenPending: Bool { pendingOpen != nil }
 
+    // MARK: Path bar
+
+    /// Where this window is, a step at a time: the folders from the top of the disk, or from the
+    /// user's home, down to the file, and then each archive it is inside.
+    private var pathSteps: [(step: PathBar.Step, place: Location)] {
+        guard !isStart else { return [] }
+        let home = AppDelegate.home.standardizedFileURL.path, path = url.standardizedFileURL.path
+        var found: [(PathBar.Step, Location)] = []
+        var folders: [URL] = []
+        var at = url.standardizedFileURL
+        while at.path != "/" {
+            folders.insert(at, at: 0)
+            if at.path == home { break }
+            at = at.deletingLastPathComponent()
+        }
+        if !(path == home || path.hasPrefix(home + "/")) {
+            found.append((.init(name: "Macintosh HD", isFile: false), Location(url: URL(fileURLWithPath: "/", isDirectory: true))))
+        }
+        for (i, folder) in folders.enumerated() {
+            let last = i == folders.count - 1
+            found.append((.init(name: folder.path == home ? "Home" : folder.lastPathComponent, isFile: last && !showsFolder), Location(url: last ? url : folder)))
+        }
+        for depth in 0..<location.members.count {
+            let inside = Array(location.members.prefix(depth + 1))
+            found.append((.init(name: (inside[depth] as NSString).lastPathComponent, isFile: true), Location(url: url, members: inside)))
+        }
+        return found
+    }
+
+    private func updatePathBar() { pathBar.steps = pathSteps.map(\.step) }
+
+    /// A step of the path was clicked. A folder the tree on the left already reaches is gone to in
+    /// place; one above it is browsed to, which asks for it if the app may not read it yet.
+    private func goToPathStep(_ index: Int) {
+        let steps = pathSteps
+        guard index >= 0, index < steps.count else { return }
+        let target = steps[index].place
+        if target.url == url || !target.members.isEmpty { return go(to: target) }
+        if let root = sidebar?.root.url.standardizedFileURL.path, sidebar?.isTree == true {
+            let wanted = target.url.standardizedFileURL.path
+            if wanted == root || wanted.hasPrefix(root + "/") { return go(to: target) }
+        }
+        (NSApp.delegate as? AppDelegate)?.browse(target.url, in: self)
+    }
+
+    @objc func togglePathBar(_ sender: Any?) {
+        Self.showsPathBar.toggle()
+        for controller in Self.all {
+            controller.pathBar.isHidden = !Self.showsPathBar
+            controller.pathBarHeight?.constant = Self.showsPathBar ? PathBar.height : 0
+        }
+    }
+
+    var testPath: [String] { pathBar.steps.map(\.name) }
+    func testChoosePathStep(_ index: Int) { goToPathStep(index) }
+
     private func updateNavigation() {
+        updatePathBar()
         navControl.setEnabled(!backStack.isEmpty, forSegment: 0)
         navControl.setEnabled(!forwardStack.isEmpty, forSegment: 1)
     }
@@ -1130,6 +1202,7 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTo
         view.autoresizingMask = [.width, .height]
         container.addSubview(view)
         content = view
+        updatePathBar()
         Trace.mark("installed \(type(of: view))")
         // When the sidebar has the keyboard, it keeps it: arrowing through files must not lose focus.
         let inSidebar = (window?.firstResponder as? NSView)?.isDescendant(of: sidebarHost) ?? false
@@ -1278,6 +1351,9 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTo
             return quickRoot != nil
         case #selector(revealInFinder(_:)), #selector(copyPath(_:)):
             return !subjects.isEmpty
+        case #selector(togglePathBar(_:)):
+            item.title = Self.showsPathBar ? "Hide Path Bar" : "Show Path Bar"
+            return true
         case #selector(togglePhotoInfo(_:)):
             item.title = ImageContentView.showsInfo ? "Hide Info" : "Show Info"
             return content is ImageContentView
