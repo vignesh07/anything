@@ -51,6 +51,11 @@ Be clear-eyed about these.
   hands its photos to the thumbnail helpers. Those helpers are separate from the
   ones holding files you opened, decode only everyday picture formats and camera
   RAW, and never receive a file name. Files kept in the cloud are not opened.
+- **Search in Files opens files you did not ask to open.** It hands every text
+  file under the folder to the same separate helpers that make thumbnails, which
+  search it and send back the matching lines. The app shows those lines with
+  control and direction-changing characters removed. Files kept in the cloud are
+  not opened.
 - **Bookmarks.** To come back to a place after a relaunch the app stores
   read-only, app-scoped bookmarks to the places you opened and the folders you
   allowed. File ▸ Open Recent ▸ Clear Menu deletes them all.

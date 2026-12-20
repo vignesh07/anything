@@ -152,6 +152,28 @@ final class Renderer {
 
     func proxy(onError: @escaping () -> Void) -> RendererXPC { Router(self, onError) }
 
+    // MARK: Searching files nobody opened
+
+    /// Looks for text in one file, in one of the thumbnail renderers: the processes for files
+    /// that are read without having been opened by anyone. Always answers, on any thread.
+    func search(_ file: FileHandle, worker: Int, needle: String, limit: Int, reply: @escaping (FileMatches?) -> Void) {
+        guard !thumbnailers.isEmpty else { return reply(nil) }
+        let member = thumbnailers[abs(worker) % thumbnailers.count]
+        let answered = NSLock()
+        var done = false
+        func answer(_ found: FileMatches?) {
+            answered.lock()
+            let first = !done
+            done = true
+            answered.unlock()
+            if first { reply(found) }
+        }
+        let remote = connection(member).remoteObjectProxyWithErrorHandler { _ in answer(nil) } as! RendererXPC
+        remote.searchFile(file, needle: needle, limit: limit) { data in
+            answer(data.flatMap { try? JSONDecoder().decode(FileMatches.self, from: $0) })
+        }
+    }
+
     // MARK: Developing RAW
 
     /// Develops one RAW file, in the first thumbnail renderer and nowhere else: developing holds
@@ -327,6 +349,10 @@ private final class Router: NSObject, RendererXPC {
         pool.develop(file, maxPixel: maxPixel) { surface, width, height in
             reply(surface == nil ? ThumbStatus.failed.rawValue : ThumbStatus.decoded.rawValue, surface, width, height)
         }
+    }
+
+    func searchFile(_ file: FileHandle, needle: String, limit: Int, reply: @escaping (Data?) -> Void) {
+        pool.search(file, worker: 0, needle: needle, limit: limit) { found in reply(found.flatMap { try? JSONEncoder().encode($0) }) }
     }
 
     func probeSandbox(reply: @escaping ([String: Bool]) -> Void) {

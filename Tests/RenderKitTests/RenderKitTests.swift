@@ -1708,6 +1708,38 @@ final class ThumbnailTests: XCTestCase {
         XCTAssertNil(try Document(file: MappedFile(copying: Data("just text\n".utf8)), name: "notes.txt").photoInfo())
     }
 
+    func testTextIsFoundInAFileWithItsLineAndLeftAloneInOthers() throws {
+        func search(_ data: Data, _ needle: String, limit: Int = 5) throws -> FileMatches {
+            let url = FileManager.default.temporaryDirectory.appendingPathComponent("anything-search-\(UUID().uuidString)")
+            try data.write(to: url)
+            defer { try? FileManager.default.removeItem(at: url) }
+            return FileSearch.search(fd: Darwin.open(url.path, O_RDONLY), needle: needle, limit: limit)
+        }
+        let before = openDescriptors()
+        let text = Data("alpha\n  The Needle is here\nnothing\nneedle again, and a NEEDLE more\n".utf8)
+        let found = try search(text, "needle")
+        XCTAssertEqual(found.count, 3, "every occurrence, whatever its case")
+        XCTAssertEqual(found.matches.map(\.line), [2, 4, 4])
+        XCTAssertEqual(found.matches.first?.text, "The Needle is here", "the line it is on, without the space around it")
+        XCTAssertEqual(try search(text, "needle", limit: 1).matches.count, 1)
+        XCTAssertEqual(try search(text, "needle", limit: 1).count, 3, "counted past what is described")
+        XCTAssertEqual(try search(text, "absent"), FileMatches())
+        XCTAssertEqual(try search(text, ""), FileMatches())
+        XCTAssertEqual(try search(Data(), "needle"), FileMatches())
+        // A long line is cut to something that can be shown, around the match.
+        let long = Data((String(repeating: "x", count: 5000) + "needle" + String(repeating: "y", count: 5000) + "\n").utf8)
+        let cut = try XCTUnwrap(try search(long, "needle").matches.first)
+        XCTAssertTrue(cut.text.contains("needle") && cut.text.count <= 240, "\(cut.text.count) characters")
+        // Bytes that are not text are not searched: a match in them would mean nothing.
+        var binary = Data([0, 1, 2, 3, 0xFF, 0xFE, 0, 0])
+        binary.append(Data("needle".utf8))
+        binary.append(Data(repeating: 0, count: 64))
+        XCTAssertEqual(try search(binary, "needle"), FileMatches())
+        XCTAssertEqual(try search(try picture("public.png", 64, 64), "IHDR"), FileMatches(), "a picture is not text, though it has words in it")
+        XCTAssertEqual(FileSearch.search(fd: -1, needle: "needle", limit: 5), FileMatches())
+        XCTAssertEqual(openDescriptors(), before, "the file is closed again")
+    }
+
     func testOnlyCameraFormatsAreDecoded() {
         for type in ["public.jpeg", "public.heic", "public.heif", "public.png", "public.tiff", "com.compuserve.gif", "org.webmproject.webp",
                      "public.avif", "com.adobe.raw-image", "com.canon.cr2-raw-image", "com.canon.cr3-raw-image", "com.nikon.raw-image",

@@ -127,6 +127,103 @@ final class TreeIndex {
     }
 }
 
+/// Looks for some text inside every file under a folder. The app opens each file and hands it to
+/// one of the thumbnail renderers, the sandboxed processes for files nobody has opened, which
+/// search it and send back the lines; nothing of any file is read in the app. Files that could
+/// not hold text to read (pictures, sound, archives) are passed over by name, files kept in the
+/// cloud are not downloaded, and a few are in flight at a time.
+final class TreeSearch {
+    struct Hit: Equatable {
+        let path: String
+        let line: Int
+        let text: String
+    }
+
+    static let skipped: Set<String> = [
+        "jpg", "jpeg", "png", "gif", "heic", "heif", "tif", "tiff", "bmp", "webp", "avif", "psd", "icns", "ico",
+        "dng", "cr2", "cr3", "nef", "arw", "orf", "raf", "rw2", "pef", "srw",
+        "mp4", "mov", "m4v", "mkv", "avi", "webm", "mp3", "m4a", "wav", "aif", "aiff", "flac", "caf", "ogg",
+        "zip", "gz", "tgz", "bz2", "xz", "7z", "rar", "tar", "dmg", "pkg", "iso", "jar", "apk", "ipa", "epub",
+        "pdf", "docx", "xlsx", "pptx", "doc", "xls", "ppt", "pages", "numbers", "key",
+        "o", "a", "dylib", "so", "exe", "dll", "bin", "class", "pyc", "wasm", "ttf", "otf", "ttc", "woff", "woff2",
+        "sqlite", "db", "car", "nib", "ds_store",
+    ]
+    static let hitLimit = 500
+
+    private var generation = 0
+    private let lock = NSLock()
+    private let driver = DispatchQueue(label: "app.anything.tree-search", qos: .userInitiated)
+
+    func cancel() {
+        lock.lock()
+        generation += 1
+        lock.unlock()
+    }
+
+    private func current() -> Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return generation
+    }
+
+    /// `onHits` is called on the main thread as files answer, with what was found in one file;
+    /// `onProgress` with how many files have been searched of how many, and whether that is all.
+    func run(_ index: TreeIndex, needle: String, onHits: @escaping ([Hit]) -> Void, onProgress: @escaping (Int, Int, Bool) -> Void) {
+        cancel()
+        let mine = current()
+        driver.async { [self] in
+            let files = (0..<index.count).map(index.path).filter { path in
+                let name = (path as NSString).lastPathComponent
+                return !Self.skipped.contains((name as NSString).pathExtension.lowercased())
+            }
+            let total = files.count
+            let slots = DispatchSemaphore(value: 9)
+            var searched = 0, hits = 0
+            let tally = NSLock()
+            func finished() {
+                tally.lock()
+                searched += 1
+                let n = searched
+                tally.unlock()
+                if n % 25 == 0 || n == total { DispatchQueue.main.async { if self.current() == mine { onProgress(n, total, n == total) } } }
+                slots.signal()
+            }
+            if total == 0 { DispatchQueue.main.async { if self.current() == mine { onProgress(0, 0, true) } } }
+            for (i, path) in files.enumerated() {
+                slots.wait()
+                tally.lock()
+                let enough = hits >= Self.hitLimit
+                tally.unlock()
+                guard current() == mine, !enough else {
+                    slots.signal()
+                    if enough { DispatchQueue.main.async { if self.current() == mine { onProgress(i, total, true) } } }
+                    break
+                }
+                let url = index.root.appendingPathComponent(path)
+                var st = stat()
+                // Not a file kept in the cloud, which reading would download, nor anything that is not a plain file.
+                guard stat(url.path, &st) == 0, (st.st_mode & S_IFMT) == S_IFREG, st.st_size > 0, st.st_flags & UInt32(SF_DATALESS) == 0 else { finished(); continue }
+                let fd = open(url.path, O_RDONLY | O_NONBLOCK)
+                guard fd >= 0 else { finished(); continue }
+                let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+                DispatchQueue.main.async {
+                    Renderer.shared.search(handle, worker: i, needle: needle, limit: 5) { found in
+                        if let found, !found.matches.isEmpty {
+                            tally.lock()
+                            hits += found.matches.count
+                            tally.unlock()
+                            // What a file says is on its lines is the file's own claim: made safe to show.
+                            let made = found.matches.map { Hit(path: path, line: max(1, $0.line), text: PhotoFacts.clean($0.text, limit: 200) ?? "") }
+                            DispatchQueue.main.async { if self.current() == mine { onHits(made) } }
+                        }
+                        finished()
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// The small window ⌘P opens over a document window: a field, and the files it finds.
 final class QuickOpenPanel: NSPanel, NSTextFieldDelegate, NSTableViewDataSource, NSTableViewDelegate {
     private let field = NSTextField()
@@ -138,9 +235,16 @@ final class QuickOpenPanel: NSPanel, NSTextFieldDelegate, NSTableViewDataSource,
     private var generation = 0
     private let work = DispatchQueue(label: "app.anything.quick-open", qos: .userInitiated)
     private let onChoose: (URL) -> Void
+    /// Set to search what files contain, not what they are called. Called with the file and the text when one is chosen.
+    private let inside: Bool
+    var onChooseMatch: ((URL, String) -> Void)?
+    private var hits: [TreeSearch.Hit] = []
+    private let searcher = TreeSearch()
+    private var progress = ""
 
-    init(index: TreeIndex, onChoose: @escaping (URL) -> Void) {
+    init(index: TreeIndex, inside: Bool = false, onChoose: @escaping (URL) -> Void) {
         self.index = index
+        self.inside = inside
         self.onChoose = onChoose
         super.init(contentRect: NSRect(x: 0, y: 0, width: 620, height: 380), styleMask: [.titled, .fullSizeContentView], backing: .buffered, defer: true)
         titleVisibility = .hidden
@@ -154,7 +258,7 @@ final class QuickOpenPanel: NSPanel, NSTextFieldDelegate, NSTableViewDataSource,
         glass.autoresizingMask = [.width, .height]
         contentView = glass
 
-        field.placeholderString = "Go to a file by name"
+        field.placeholderString = inside ? "Search inside every file here" : "Go to a file by name"
         field.font = .systemFont(ofSize: 20, weight: .regular)
         field.isBordered = false
         field.drawsBackground = false
@@ -208,13 +312,14 @@ final class QuickOpenPanel: NSPanel, NSTextFieldDelegate, NSTableViewDataSource,
     private func say() {
         let count = index.count
         note.stringValue = count == 0 ? "Reading the folder…"
-            : "\(grouped(count)) files under \(index.root.lastPathComponent)" + (index.isPartial ? ", the first that were found" : "")
+            : "\(grouped(count)) files under \(index.root.lastPathComponent)" + (index.isPartial ? ", the first that were found" : "") + progress
     }
 
     func controlTextDidChange(_ notification: Notification) { search() }
 
     private func search() {
         generation += 1
+        if inside { return searchInside() }
         let mine = generation, typed = field.stringValue, index = index
         work.async { [weak self] in
             let found = index.matches(typed) { self?.generation != mine }
@@ -227,6 +332,37 @@ final class QuickOpenPanel: NSPanel, NSTextFieldDelegate, NSTableViewDataSource,
         }
     }
 
+    /// Starts once typing has paused, since each search opens every file.
+    private func searchInside() {
+        let mine = generation, typed = field.stringValue.trimmingCharacters(in: .whitespaces), index = index
+        searcher.cancel()
+        hits = []
+        progress = ""
+        table.reloadData()
+        say()
+        guard typed.utf8.count >= 2, index.count > 0 else { return }
+        DispatchQueue.main.asyncAfter(deadline: .now() + (testNoDelay ? 0 : 0.25)) { [weak self] in
+            guard let self, self.generation == mine else { return }
+            self.searcher.run(index, needle: typed, onHits: { [weak self] found in
+                guard let self, self.generation == mine else { return }
+                let first = self.hits.isEmpty
+                self.hits.append(contentsOf: found)
+                self.table.noteNumberOfRowsChanged()
+                if first { self.table.selectRowIndexes([0], byExtendingSelection: false) }
+            }, onProgress: { [weak self] searched, total, done in
+                guard let self, self.generation == mine else { return }
+                let found = self.hits.count >= TreeSearch.hitLimit ? "the first \(TreeSearch.hitLimit) matches" : "\(grouped(self.hits.count)) \(self.hits.count == 1 ? "match" : "matches")"
+                self.progress = done ? "  ·  \(found)" : "  ·  \(grouped(searched)) of \(grouped(total)) searched, \(found)"
+                self.testDone = done
+                self.say()
+            })
+        }
+    }
+
+    var testNoDelay = false
+    private(set) var testDone = false
+    var testHits: [TreeSearch.Hit] { hits }
+
     func control(_ control: NSControl, textView: NSTextView, doCommandBy selector: Selector) -> Bool {
         switch selector {
         case #selector(NSResponder.moveDown(_:)): move(1)
@@ -238,22 +374,30 @@ final class QuickOpenPanel: NSPanel, NSTextFieldDelegate, NSTableViewDataSource,
         return true
     }
 
+    private var rows: Int { inside ? hits.count : results.count }
+
     private func move(_ by: Int) {
-        guard !results.isEmpty else { return }
-        let row = min(max(0, table.selectedRow + by), results.count - 1)
+        guard rows > 0 else { return }
+        let row = min(max(0, table.selectedRow + by), rows - 1)
         table.selectRowIndexes([row], byExtendingSelection: false)
         table.scrollRowToVisible(row)
     }
 
     @objc private func choose() {
         let row = table.selectedRow
-        guard row >= 0, row < results.count else { return }
+        guard row >= 0, row < rows else { return }
+        if inside {
+            let url = index.root.appendingPathComponent(hits[row].path), typed = field.stringValue.trimmingCharacters(in: .whitespaces)
+            dismiss()
+            return onChooseMatch?(url, typed) ?? onChoose(url)
+        }
         let url = index.root.appendingPathComponent(index.path(results[row]))
         dismiss()
         onChoose(url)
     }
 
     func dismiss() {
+        searcher.cancel()
         generation += 1
         parent?.removeChildWindow(self)
         orderOut(nil)
@@ -264,7 +408,7 @@ final class QuickOpenPanel: NSPanel, NSTextFieldDelegate, NSTableViewDataSource,
         dismiss()
     }
 
-    func numberOfRows(in tableView: NSTableView) -> Int { results.count }
+    func numberOfRows(in tableView: NSTableView) -> Int { rows }
 
     func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
         let id = NSUserInterfaceItemIdentifier("cell")
@@ -287,6 +431,13 @@ final class QuickOpenPanel: NSPanel, NSTextFieldDelegate, NSTableViewDataSource,
             made.textField = name
             return made
         }()
+        if inside {
+            // The line that matched, with where it is beneath.
+            let hit = hits[row]
+            cell.textField?.stringValue = hit.text
+            (cell.viewWithTag(2) as? NSTextField)?.stringValue = "\(hit.path)  ·  line \(grouped(hit.line))"
+            return cell
+        }
         let path = index.path(results[row]) as NSString
         cell.textField?.stringValue = path.lastPathComponent
         (cell.viewWithTag(2) as? NSTextField)?.stringValue = path.deletingLastPathComponent.isEmpty ? index.root.lastPathComponent : path.deletingLastPathComponent

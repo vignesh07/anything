@@ -456,6 +456,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
             { let i = item("Computer", #selector(goComputer(_:)), "c", [.command, .shift]); i.target = self; return i }(),
             .separator(),
             item("Go to File…", #selector(DocumentWindowController.quickOpen(_:)), "p"),
+            item("Search in Files…", #selector(DocumentWindowController.searchFiles(_:)), "f", [.command, .shift]),
         ]))
         let window = menu("Window", [
             item("Minimize", #selector(NSWindow.performMiniaturize(_:)), "m"),

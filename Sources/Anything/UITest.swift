@@ -1894,6 +1894,32 @@ enum UITest {
                         check("go to: the field opens", false)
                     }
                 }
+                // Searching what the files hold, not what they are called.
+                try? Data("first line\nthe Lighthouse keeper\n".utf8).write(to: project.appendingPathComponent("docs/readme.md"))
+                try? Data("nothing to see\n".utf8).write(to: project.appendingPathComponent("top.txt"))
+                try? Data("let lighthouse = 1\n// lighthouse again\n".utf8).write(to: project.appendingPathComponent("src/deep/a/b/notes.md"))
+                _ = makePhoto(project.appendingPathComponent("docs/lighthouse.jpg"), width: 64, height: 64, bgr: color(3))
+                main { treeDoc.goBack(nil) }
+                if content(treeDoc, FolderContentView.self) != nil {
+                    let item = NSMenuItem(title: "Search in Files…", action: #selector(DocumentWindowController.searchFiles(_:)), keyEquivalent: "f")
+                    check("search: offered while a folder is being browsed", main { treeDoc.validateMenuItem(item) })
+                    main { treeDoc.searchFiles(nil) }
+                    if let panel = main({ treeDoc.testQuick }) {
+                        _ = wait { panel.testNote.contains("files under ui-tree") }
+                        main { panel.testNoDelay = true; panel.testType("lighthouse") }
+                        check("search: every text file under the folder is searched, in the sandboxed helpers, and the lines that match are listed",
+                              wait(seconds: 15) { panel.testDone } && main { Set(panel.testHits.map { "\($0.path):\($0.line) \($0.text)" }) }
+                                  == ["docs/readme.md:2 the Lighthouse keeper", "src/deep/a/b/notes.md:1 let lighthouse = 1", "src/deep/a/b/notes.md:2 // lighthouse again"],
+                              "hits \(main { panel.testHits.map { "\($0.path):\($0.line) \($0.text)" } }) note \(main { panel.testNote })")
+                        check("search: the note says how many matched", main { panel.testNote.hasSuffix("3 matches") }, main { panel.testNote })
+                        let row = main { panel.testHits.firstIndex { $0.path == "docs/readme.md" } ?? 0 }
+                        main { panel.testChoose(row: row) }
+                        check("search: choosing a line opens its file at the text that was looked for",
+                              wait { treeDoc.url.lastPathComponent == "readme.md" && treeDoc.testSearchText == "lighthouse" }, "at \(main { treeDoc.url.lastPathComponent }) find=\(main { treeDoc.testSearchText })")
+                    } else {
+                        check("search: the field opens", false)
+                    }
+                }
                 shut(treeDoc)
                 let lone = open(file("ui-lone-go.txt", "alone\n"))
                 if content(lone, TextRowsView.self) != nil {
@@ -2596,7 +2622,8 @@ enum UITest {
                     let named = photoNames + ["link.jpg"]
                     check("names: a folder with fewer photos than other files is a list until asked", true)
                     check("names: every awkward name is drawn, and the one-byte files behind them come to rest as files",
-                          wait(seconds: 30) { named.allSatisfy { grid.testTile($0) == "file" } } && main { grid.testDraws > 0 && loader.testInFlight == 0 },
+                          // Waited for together: the last tile can settle a moment before the last request has been counted back in.
+                          wait(seconds: 30) { named.allSatisfy { grid.testTile($0) == "file" } && loader.testInFlight == 0 } && main { grid.testDraws > 0 },
                           "tiles=\(tiles(grid, named))")
                     check("names: a folder, a pipe, a device and a dangling link named like photos were never opened",
                           ["album.jpg", "dirlink.jpg", "pipe.jpg", "zero.png", "dangling.heic"].allSatisfy { sent(shots.appendingPathComponent($0)) == 0 }

@@ -23,7 +23,7 @@ the renderer, and the app tells you so and carries on.
 | MP4, MOV, M4A, MP3, WAV, AIFF, FLAC, CAF | Played inside the sandbox: the renderer decodes and sends finished frames |
 | JSON                                   | Collapsible tree with typed colours; huge arrays load a page at a time |
 | Fonts (TTF, OTF, TTC, WOFF)            | A specimen sheet: name, alphabet, numerals and sample text |
-| Folders                                | A browser: folder tree on the left, the selected file on the right; type to filter; order by name, date, size or kind from the View menu or a column heading; ⌘P goes to any file under the folder by a few letters of its name; follows changes on disk |
+| Folders                                | A browser: folder tree on the left, the selected file on the right; type to filter; order by name, date, size or kind from the View menu or a column heading; ⌘P goes to any file under the folder by a few letters of its name, and ⇧⌘F searches inside every text file under it; a path bar along the bottom leads back up; follows changes on disk |
 | Folders of photos                      | A grid of thumbnails, shown automatically (View ▸ Show Photo Folders as a Grid turns that off); Return opens a photo, ← → and Space step through the rest; ⌘I shows camera, lens, exposure and place; View ▸ Stack RAW + JPEG Pairs shows a RAW file and the JPEG of the same name as one photo |
 | Camera RAW (CR2, CR3, NEF, ARW, RAF, RW2, ORF, PEF, SRW, DNG) | The camera's own preview at once. The sensor data is developed only for the photo on screen, when its preview is too small for the window or it is zoomed into; the status bar says which is showing |
 | Property lists (binary and XML)        | The same collapsible tree as JSON |

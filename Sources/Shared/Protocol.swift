@@ -64,6 +64,8 @@ public let thumbnailServiceNames = ["app.anything.Anything.Thumbnailer", "app.an
     /// Stateless, like `thumbnail`, but develops a camera RAW file's sensor data where that would
     /// give its stored preview. Costs about two gigabytes while it runs: the app asks one at a time.
     func develop(_ file: FileHandle, maxPixel: Int, reply: @escaping (Int, IOSurface?, Int, Int) -> Void)
+    /// Stateless: looks for text in one file, if it is a text file. reply: JSON-encoded FileMatches
+    func searchFile(_ file: FileHandle, needle: String, limit: Int, reply: @escaping (Data?) -> Void)
     func probeSandbox(reply: @escaping ([String: Bool]) -> Void)
     /// How many documents this connection holds open; lets tests prove nothing is leaked.
     func openCount(reply: @escaping (Int) -> Void)
@@ -99,6 +101,24 @@ public struct PhotoInfo: Codable, Equatable {
     public var latitude: Double?
     public var longitude: Double?
     public var altitude: Double?
+
+    public init() {}
+}
+
+/// Where some text was found in one file.
+public struct FileMatches: Codable, Equatable {
+    public struct Match: Codable, Equatable {
+        public var line: Int
+        public var text: String
+        public init(line: Int, text: String) {
+            self.line = line
+            self.text = text
+        }
+    }
+    /// The first few, in the order they come in the file.
+    public var matches: [Match] = []
+    /// How many there were in all, counted up to a limit.
+    public var count = 0
 
     public init() {}
 }

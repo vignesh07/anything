@@ -263,6 +263,11 @@ final class Session: NSObject, RendererXPC {
         }
     }
 
+    func searchFile(_ file: FileHandle, needle: String, limit: Int, reply: @escaping (Data?) -> Void) {
+        let fd = dup(file.fileDescriptor)
+        thumbnails.async { reply(try? JSONEncoder().encode(FileSearch.search(fd: fd, needle: needle, limit: min(max(limit, 1), 50)))) }
+    }
+
     func openCount(reply: @escaping (Int) -> Void) {
         lock.lock()
         let n = docs.count

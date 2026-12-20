@@ -10,14 +10,14 @@ The first version meant for other people.
 - **Every file is parsed in a sandboxed helper** with no network and no disk
   access. See SECURITY.md for what that does and does not cover.
 - **Browses folders:** a tree and a list, or a grid of thumbnails for photo
-  folders; filter, sort, hidden files, ⌘P to any file by name, ⌘↑ and the Go
-  menu to anywhere on the Mac.
+  folders; filter, sort, hidden files, ⌘P to any file by name, ⇧⌘F to search
+  inside files, a path bar, ⌘↑ and the Go menu to anywhere on the Mac.
 - **Photos:** arrow keys step through a folder with the next photo ready
   beforehand; zoom is kept across steps; ⌘I shows camera and exposure; RAW +
   JPEG pairs can be stacked.
 - **Works with VoiceOver** in the views that draw themselves.
-- **Known gaps:** old binary Office formats, regex and cross-file search, a path
-  bar, video thumbnails, automatic updates. Tested on macOS 26 on Apple silicon;
+- **Known gaps:** old binary Office formats, regex search, video thumbnails,
+  automatic updates. Tested on macOS 26 on Apple silicon;
   the Intel build passes its tests under Rosetta but has not run on an Intel Mac,
   and macOS 13 to 15 are untested.
   The test that plays a movie does not pass on GitHub's virtual Macs, for a reason not yet understood; on a real Mac it does.

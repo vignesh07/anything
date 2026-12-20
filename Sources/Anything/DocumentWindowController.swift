@@ -355,6 +355,35 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTo
         panel.makeKeyAndOrderFront(nil)
     }
 
+    /// Opens the field for searching inside every file under the folder being browsed.
+    @objc func searchFiles(_ sender: Any?) {
+        guard let root = quickRoot, let window else { return }
+        quick?.dismiss()
+        let known = tree?.root == root ? tree : nil
+        let panel = QuickOpenPanel(index: known ?? TreeIndex(root: root), inside: true) { [weak self] url in self?.navigate(to: url) }
+        // The file is opened at the text that was looked for.
+        panel.onChooseMatch = { [weak self] url, typed in
+            self?.findWhenOpened = typed
+            self?.navigate(to: url)
+        }
+        quick = panel
+        let fresh = TreeIndex(root: root)
+        DispatchQueue.global(qos: .userInitiated).async { [weak self, weak panel] in
+            fresh.build()
+            DispatchQueue.main.async {
+                self?.tree = fresh
+                panel?.use(fresh)
+            }
+        }
+        let frame = window.frame
+        panel.setFrameOrigin(NSPoint(x: frame.midX - panel.frame.width / 2, y: frame.maxY - panel.frame.height - 90))
+        window.addChildWindow(panel, ordered: .above)
+        panel.makeKeyAndOrderFront(nil)
+    }
+
+    /// Text to find in the next file opened, as when it was chosen from a search across files.
+    private var findWhenOpened: String?
+
     var testQuick: QuickOpenPanel? { quick }
 
     /// The menu a right-click on a file gives, in the list and in the grid alike.
@@ -787,6 +816,11 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTo
         modeWhenOpened = nil
         self.show(wanted ?? (self.hasPreview ? .preview : info.kind == "text" ? .text : .hex))
         self.scheduleDump()
+        if let wanted = findWhenOpened {
+            findWhenOpened = nil
+            self.search.searchField.stringValue = wanted
+            self.findNext(nil)
+        }
         // `-Find <text>` on the command line opens straight to the first match.
         if let query = UserDefaults.standard.volatileDomain(forName: UserDefaults.argumentDomain)["Find"] as? String {
             self.search.searchField.stringValue = query
@@ -1347,7 +1381,7 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTo
         case #selector(goBack(_:)): return !backStack.isEmpty
         case #selector(goForward(_:)): return !forwardStack.isEmpty
         case #selector(goUp(_:)): return parentLocation != nil || parentBeyondRoot != nil
-        case #selector(quickOpen(_:)):
+        case #selector(quickOpen(_:)), #selector(searchFiles(_:)):
             return quickRoot != nil
         case #selector(revealInFinder(_:)), #selector(copyPath(_:)):
             return !subjects.isEmpty
