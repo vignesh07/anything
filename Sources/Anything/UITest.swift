@@ -2011,6 +2011,25 @@ enum UITest {
                     RecentPlaces.clear()
                 }
                 check("browse: Clear Menu forgets what was allowed as well", main { RecentPlaces.roots.isEmpty })
+                // The tree on the left follows the disk, as the list does.
+                let liveDoc = open(estate)
+                if content(liveDoc, FolderContentView.self) != nil, wait({ liveDoc.testSidebar?.testVisibleNames == ["wing", "gate.txt"] }) {
+                    main { liveDoc.testSidebar?.testExpand(named: "wing") }
+                    _ = wait { liveDoc.testSidebar?.testVisibleNames == ["wing", "room", "gate.txt"] }
+                    main { liveDoc.testSidebar?.testSelect(named: "gate.txt") }
+                    try? Data("x".utf8).write(to: estate.appendingPathComponent("arrived.txt"))
+                    check("tree: a file that arrives appears in the tree", wait(seconds: 6) { liveDoc.testSidebar?.testVisibleNames == ["wing", "room", "arrived.txt", "gate.txt"] },
+                          "\(main { liveDoc.testSidebar?.testVisibleNames ?? [] })")
+                    check("tree: a folder that was unfolded stays unfolded, and the selection stays on its file", main { liveDoc.testSidebar?.testSelectedName == "gate.txt" })
+                    try? Data("x".utf8).write(to: estate.appendingPathComponent("wing/inside.txt"))
+                    check("tree: a change inside an unfolded folder shows too", wait(seconds: 6) { liveDoc.testSidebar?.testVisibleNames.contains("inside.txt") == true },
+                          "\(main { liveDoc.testSidebar?.testVisibleNames ?? [] })")
+                    try? FileManager.default.removeItem(at: estate.appendingPathComponent("arrived.txt"))
+                    try? FileManager.default.removeItem(at: estate.appendingPathComponent("wing/inside.txt"))
+                    check("tree: and what is deleted goes", wait(seconds: 6) { liveDoc.testSidebar?.testVisibleNames == ["wing", "room", "gate.txt"] },
+                          "\(main { liveDoc.testSidebar?.testVisibleNames ?? [] })")
+                }
+                shut(liveDoc)
                 // The path along the bottom: where this is, and a way up to any folder above it.
                 let pathDoc = open(estate.appendingPathComponent("wing/room/key.txt"))
                 if content(pathDoc, TextRowsView.self) != nil {

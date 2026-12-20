@@ -115,12 +115,77 @@ final class FolderSidebar: NSView, NSOutlineViewDataSource, NSOutlineViewDelegat
                 self.quiet = true
                 self.outline.reloadItem(node === self.root ? nil : node, reloadChildren: true)
                 self.quiet = false
+                self.watch(node)
                 if let pending = self.pendingReveal { self.reveal(pending) }
             }
         }
     }
 
     private var pendingReveal: URL?
+
+    // MARK: Following the disk
+
+    /// One watch for each folder whose contents are shown, the same way the list follows its
+    /// folder: the kernel says a folder changed, and it is read again. Folders that were never
+    /// unfolded are not watched, and there is a limit, since each watch holds a descriptor.
+    private var watches: [ObjectIdentifier: DispatchSourceFileSystemObject] = [:]
+    private var refreshing = Set<ObjectIdentifier>()
+    private static let watchLimit = 96
+
+    private func watch(_ node: Node) {
+        let id = ObjectIdentifier(node)
+        guard heading == nil, watches[id] == nil, watches.count < Self.watchLimit else { return }
+        let fd = open(node.url.path, O_EVTONLY)
+        guard fd >= 0 else { return }
+        let source = DispatchSource.makeFileSystemObjectSource(fileDescriptor: fd, eventMask: [.write, .rename, .delete, .extend], queue: .main)
+        source.setEventHandler { [weak self, weak node] in
+            guard let self, let node, !self.refreshing.contains(id) else { return }
+            // A burst of changes, as from a copy, is one reading.
+            self.refreshing.insert(id)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self, weak node] in
+                self?.refreshing.remove(id)
+                if let node { self?.refresh(node) }
+            }
+        }
+        source.setCancelHandler { close(fd) }
+        source.resume()
+        watches[id] = source
+    }
+
+    private func stopWatching() {
+        watches.values.forEach { $0.cancel() }
+        watches = [:]
+    }
+
+    deinit { watches.values.forEach { $0.cancel() } }
+
+    /// Reads a folder that is already shown again. Entries still there keep the rows they had,
+    /// so a folder that was unfolded stays unfolded and the selection stays where it was.
+    private func refresh(_ node: Node) {
+        guard node.children != nil else { return }
+        let url = node.url
+        DispatchQueue.global(qos: .userInitiated).async { [weak self, weak node] in
+            let entries = DirectoryScanner.scan(url, limit: 200_000).entries
+            DispatchQueue.main.async {
+                guard let self, let node, node.children != nil else { return }
+                let names = entries.map(\.name)
+                guard names != (node.children ?? []).map(\.url.lastPathComponent) else { return }
+                let nodes = entries.map { entry -> Node in
+                    if let kept = node.child(named: entry.name), kept.isFolder == entry.isFolder, kept.isCloudOnly == entry.isCloudOnly { return kept }
+                    return Node(url: url.appendingPathComponent(entry.name), isFolder: entry.isFolder, isCloudOnly: entry.isCloudOnly)
+                }
+                let chosen = (self.outline.item(atRow: self.outline.selectedRow) as? Node)?.url
+                node.adopt(nodes, named: Node.table(nodes, names: names))
+                self.quiet = true
+                self.outline.reloadItem(node === self.root ? nil : node, reloadChildren: true)
+                if let chosen {
+                    let row = (0..<self.outline.numberOfRows).first { (self.outline.item(atRow: $0) as? Node)?.url == chosen }
+                    if let row { self.outline.selectRowIndexes([row], byExtendingSelection: false) }
+                }
+                self.quiet = false
+            }
+        }
+    }
 
     required init?(coder: NSCoder) { fatalError() }
 
@@ -229,6 +294,7 @@ final class FolderSidebar: NSView, NSOutlineViewDataSource, NSOutlineViewDelegat
     /// Reads the tree again from its root, as when what counts as hidden changes, and comes back to `url`.
     func reread(revealing url: URL?) {
         guard heading == nil else { return }
+        stopWatching()
         root.children = nil
         root.loading = false
         quiet = true
@@ -287,6 +353,10 @@ final class FolderSidebar: NSView, NSOutlineViewDataSource, NSOutlineViewDelegat
     /// Gives the tree the keyboard, as a click in it would.
     func testFocus() { window?.makeFirstResponder(outline) }
     var testHasFocus: Bool { (window?.firstResponder as? NSView)?.isDescendant(of: self) ?? false }
+
+    func testExpand(named name: String) {
+        if let node = (0..<outline.numberOfRows).compactMap({ outline.item(atRow: $0) as? Node }).first(where: { $0.url.lastPathComponent == name }) { outline.expandItem(node) }
+    }
 
     func testSelect(named name: String) {
         let row = (0..<outline.numberOfRows).first { (outline.item(atRow: $0) as? Node)?.url.lastPathComponent == name } ?? -1
