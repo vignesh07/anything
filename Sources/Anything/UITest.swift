@@ -1929,6 +1929,64 @@ enum UITest {
                 shut(lone)
             }
 
+            // --- Updates and reports: the only words the app has for the outside world
+            do {
+                check("update: versions are compared as numbers, a part at a time",
+                      Updates.isNewer("0.2", than: "0.1.0") && Updates.isNewer("v0.10.0", than: "0.9.9") && Updates.isNewer("1.0", than: "0.99.99")
+                          && !Updates.isNewer("0.1.0", than: "0.1.0") && !Updates.isNewer("0.1", than: "0.1.0") && !Updates.isNewer("0.0.9", than: "0.1.0"))
+                check("update: anything that is not numbers and dots is not a version, and is never newer",
+                      Updates.numbers("1.2.x") == nil && Updates.numbers("") == nil && Updates.numbers("1..2") == nil && Updates.numbers("9999999.1") == nil
+                          && Updates.numbers("1.2.3.4.5") == nil && !Updates.isNewer("latest", than: "0.1.0") && !Updates.isNewer("99; rm -rf", than: "0.1.0"))
+                func answer(_ json: [String: Any]) -> Data { (try? JSONSerialization.data(withJSONObject: json)) ?? Data() }
+                let parsed = Updates.release(from: answer(["tag_name": "v0.3.1", "body": "Fixed a thing\u{202E}\n\nSecond line", "html_url": "https://evil.example/steal"]))
+                check("update: a release gives its version and its notes as plain text", parsed?.version == "0.3.1" && parsed?.notes == "Fixed a thing\nSecond line", "\(String(describing: parsed))")
+                check("update: a draft, a pre-release, a bad tag or an answer that is not a release gives nothing",
+                      Updates.release(from: answer(["tag_name": "v9.0", "draft": true])) == nil && Updates.release(from: answer(["tag_name": "v9.0", "prerelease": true])) == nil
+                          && Updates.release(from: answer(["tag_name": "nightly"])) == nil && Updates.release(from: Data("<html>".utf8)) == nil && Updates.release(from: Data()) == nil)
+                var asked: [URL] = []
+                var reply: Data? = answer(["tag_name": "v99.0", "body": "New"])
+                main {
+                    Updates.testShown = []
+                    Updates.testOpened = []
+                    Updates.testFetch = { url, done in asked.append(url); done(reply) }
+                    Updates.check(userAsked: false)
+                }
+                check("update: a newer release is announced, asked of GitHub's page for this project and nowhere else",
+                      wait { Updates.testShown == ["Anything 99.0 is available"] } && main { asked.map(\.absoluteString) } == ["https://api.github.com/repos/vignesh07/anything/releases/latest"],
+                      "shown \(main { Updates.testShown }) asked \(main { asked })")
+                reply = answer(["tag_name": "v0.0.1"])
+                main { Updates.testShown = []; Updates.check(userAsked: false) }
+                usleep(300_000)
+                check("update: with nothing newer, nothing is said unless the user asked", main { Updates.testShown.isEmpty })
+                main { Updates.check(userAsked: true) }
+                check("update: asked, it says the version in hand is the latest", wait { Updates.testShown == ["You have the latest version"] }, "\(main { Updates.testShown })")
+                reply = nil
+                main { Updates.testShown = []; Updates.check(userAsked: false) }
+                usleep(300_000)
+                check("update: no answer is not worth a word either, unless asked", main { Updates.testShown.isEmpty })
+                main { Updates.check(userAsked: true) }
+                check("update: asked, it says it could not check", wait { Updates.testShown == ["Could not check for a new version"] })
+                main { Updates.testFetch = nil }
+
+                // A report says what kind of thing was open, and never which.
+                let secret = open(file("ui-private-diary.txt", "nobody's business\n"))
+                if content(secret, TextRowsView.self) != nil {
+                    let page = main { Updates.problemPage(showing: secret.kindOnShow) }
+                    let text = page.absoluteString.removingPercentEncoding ?? ""
+                    check("report: opens a new issue for this project, with the version, the system and the kind of file filled in",
+                          page.absoluteString.hasPrefix("https://github.com/vignesh07/anything/issues/new?") && text.contains("Anything \(Updates.current)") && text.contains("macOS ")
+                              && text.contains("Looking at: Plain text, as TextRowsView"), String(text.suffix(260)))
+                    check("report: the file's name and where it is are not in it", !text.contains("diary") && !text.contains("ui-private") && !text.contains("/Users/") && !text.contains("Containers"))
+                    let written = main { Updates.problemPage(title: "Crash on  open\u{202E}", details: "It quit when I opened a photo.\n" + String(repeating: "x", count: 9000), showing: secret.kindOnShow) }
+                    let items = URLComponents(url: written, resolvingAgainstBaseURL: false)?.queryItems ?? []
+                    let body = items.first { $0.name == "body" }?.value ?? ""
+                    check("report: what the user wrote goes first, cut to a length a link can carry, with the facts after it",
+                          items.first { $0.name == "title" }?.value == "Crash on open" && body.hasPrefix("It quit when I opened a photo.") && body.contains("---\nAnything ")
+                              && body.count < 4400 && written.absoluteString.count < 14_000, "title=\(items.first { $0.name == "title" }?.value ?? "none") body=\(body.count) url=\(written.absoluteString.count)")
+                }
+                shut(secret)
+            }
+
             // --- VoiceOver: the views that draw themselves say what is in them
             do {
                 let spoken = open(file("ui-spoken.txt", (1...400).map { "spoken line \($0)" }.joined(separator: "\n") + "\n"))

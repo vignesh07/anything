@@ -44,8 +44,14 @@ Be clear-eyed about these.
   hostile page makes no request. It is off until you allow it, and the badge in
   the status bar changes from "Sandboxed" to "Web sandbox" while it is in use.
 - **The app itself is trusted with what you give it.** It holds the network
-  entitlement (for WebKit, and makes no connections of its own today) and can
-  read every folder you have allowed it to browse. A bug in the app's own code,
+  entitlement, which WebKit needs, and can read every folder you have allowed it
+  to browse. It makes one connection of its own: at most once a day it asks
+  GitHub whether a newer release of this project exists. That request carries
+  no identifier and nothing about your files, the answer is read only for a
+  version number and plain-text notes, and Anything ▸ Check for Updates
+  Automatically turns it off. Report a Problem sends nothing: it opens a page in
+  your browser, filled in with the app's version, your macOS version and the
+  kind of file that was open, never its name or path. A bug in the app's own code,
   as opposed to the parsers, is not contained by the helpers' sandbox.
 - **Thumbnails open files you did not ask to open.** A folder shown as a grid
   hands its photos to the thumbnail helpers. Those helpers are separate from the

@@ -15,9 +15,11 @@ The first version meant for other people.
 - **Photos:** arrow keys step through a folder with the next photo ready
   beforehand; zoom is kept across steps; ⌘I shows camera and exposure; RAW +
   JPEG pairs can be stacked.
+- **Checks for a newer version** once a day (it can be turned off) and has a
+  form for reporting a problem, which opens a filled-in issue on GitHub.
 - **Works with VoiceOver** in the views that draw themselves.
-- **Known gaps:** old binary Office formats, regex search, video thumbnails,
-  automatic updates. Tested on macOS 26 on Apple silicon;
+- **Known gaps:** old binary Office formats, regex search, video thumbnails.
+  A new version is announced, not installed: you download it yourself. Tested on macOS 26 on Apple silicon;
   the Intel build passes its tests under Rosetta but has not run on an Intel Mac,
   and macOS 13 to 15 are untested.
   The test that plays a movie does not pass on GitHub's virtual Macs, for a reason not yet understood; on a real Mac it does.

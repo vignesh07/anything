@@ -118,6 +118,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         panel.begin { chosen($0 == .OK ? panel.url : nil) }
     }
 
+    @objc func checkForUpdates(_ sender: Any?) { Updates.check(userAsked: true) }
+    @objc func toggleUpdateChecks(_ sender: Any?) { Updates.checksAutomatically.toggle() }
+
+    /// Opens a new issue in the browser, saying what kind of file was open and never which file.
+    @objc func reportProblem(_ sender: Any?) {
+        let front = NSApp.keyWindow?.windowController as? DocumentWindowController ?? DocumentWindowController.all.last
+        Updates.reportProblem(showing: front?.kindOnShow)
+    }
+
     /// Whether files the system hides are listed.
     @objc func toggleHidden(_ sender: Any?) {
         DirectoryScanner.showsHidden.toggle()
@@ -138,6 +147,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         if item.action == #selector(togglePhotoGrid(_:)) { item.state = FolderModel.opensPhotoFoldersAsGrid ? .on : .off }
         if item.action == #selector(toggleStacking(_:)) { item.state = FolderModel.stacksRawWithJpeg ? .on : .off }
         if item.action == #selector(toggleHidden(_:)) { item.state = DirectoryScanner.showsHidden ? .on : .off }
+        if item.action == #selector(toggleUpdateChecks(_:)) { item.state = Updates.checksAutomatically ? .on : .off }
         if item.action == #selector(chooseSort(_:)) {
             let sort = FolderModel.sort
             let mine = item.representedObject as? String == sort.by.rawValue
@@ -162,6 +172,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         if DocumentWindowController.all.isEmpty { showBrowser() }
         NSApp.activate(ignoringOtherApps: true)
         Soak.start()
+        // A moment after launch, so that asking about a new version never stands between a double-click and a file.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 4) { Updates.checkIfDue() }
         // `-Go <letters>` on the command line opens the go-to-file field with them typed, to be looked at.
         if let typed = UserDefaults.standard.volatileDomain(forName: UserDefaults.argumentDomain)["Go"] as? String {
             DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
@@ -357,6 +369,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         main.addItem(menu("Anything", [
             item("About Anything", #selector(NSApplication.orderFrontStandardAboutPanel(_:))),
             item("Verify Sandbox…", #selector(verifySandbox(_:))),
+            .separator(),
+            { let i = item("Check for Updates…", #selector(checkForUpdates(_:))); i.target = self; return i }(),
+            { let i = item("Check for Updates Automatically", #selector(toggleUpdateChecks(_:))); i.target = self; return i }(),
+            { let i = item("Report a Problem…", #selector(reportProblem(_:))); i.target = self; return i }(),
             .separator(),
             item("Hide Anything", #selector(NSApplication.hide(_:)), "h"),
             item("Hide Others", #selector(NSApplication.hideOtherApplications(_:)), "h", [.command, .option]),

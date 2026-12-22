@@ -307,6 +307,13 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTo
     var testAnswer: ((NSOpenPanel) -> URL?)?
     var testCanGoBack: Bool { !backStack.isEmpty }
     var testKeptCount: Int { kept.count }
+    /// The kind of thing on show and how, for a report of a problem: "Camera RAW image, as ImageContentView". No name, no path.
+    var kindOnShow: String? {
+        guard !isStart else { return nil }
+        let what = showsFolder ? "Folder" : info?.typeName ?? "File"
+        return "\(what), as \(content.map { String(describing: type(of: $0)) } ?? "nothing")"
+    }
+
     var testFolderModel: FolderModel? { folderModel }
     func stackingChanged() { folderModel?.restack() }
     func hiddenChanged() {
