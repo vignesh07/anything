@@ -1,6 +1,14 @@
 # Changes
 
-## 0.1.0 (not yet released)
+## 0.1.1
+
+- **Updates install themselves.** A new version is downloaded, checked against
+  this project's update key and installed when you agree, by
+  [Sparkle](https://sparkle-project.org). Version 0.1.0 could only tell you a
+  new version existed. This is the app's first outside component.
+- Anything ▸ Report a Problem… now has a form in the app.
+
+## 0.1.0
 
 The first version meant for other people.
 

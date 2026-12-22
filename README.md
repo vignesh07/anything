@@ -29,8 +29,8 @@ has not yet been used by many others. Expect rough edges, and please
 - **Safe by construction.** The parsers run in sandboxed helpers that cannot
   read your files or reach the network. HTML is shown with scripts off and
   every load blocked. [What that does and does not promise](SECURITY.md).
-- **Light.** About 55 MB with a gigabyte of log open. No Electron, no
-  dependencies: Swift, AppKit and a little C.
+- **Light.** About 55 MB with a gigabyte of log open. No Electron: Swift,
+  AppKit and a little C, with one outside component, the Sparkle updater.
 - **A real file browser.** Tree, list and thumbnail grid; filter, sort, go to
   any file by a few letters, search inside files, and go anywhere on your Mac
   from the Go menu.
@@ -95,9 +95,12 @@ app version, your macOS version and the kind of file filled in. It never
 includes a file's name or path. Or open an issue here directly. For anything
 that looks like a hole in the sandbox, see [SECURITY.md](SECURITY.md).
 
-The app checks GitHub once a day for a newer release and tells you if there is
-one; Anything ▸ Check for Updates Automatically turns that off. It is the only
-network request the app makes.
+The app checks once a day for a newer version and offers to install it;
+Anything ▸ Check for Updates Automatically turns that off. Updates are handled
+by [Sparkle](https://sparkle-project.org): a new version is installed only if
+it is signed with this project's update key, and this check is the only network
+request the app makes. (Version 0.1.0 only announces a new version; from 0.1.1
+it installs it for you.)
 
 ## What it does today
 

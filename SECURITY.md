@@ -46,10 +46,18 @@ Be clear-eyed about these.
 - **The app itself is trusted with what you give it.** It holds the network
   entitlement, which WebKit needs, and can read every folder you have allowed it
   to browse. It makes one connection of its own: at most once a day it asks
-  GitHub whether a newer release of this project exists. That request carries
-  no identifier and nothing about your files, the answer is read only for a
-  version number and plain-text notes, and Anything ▸ Check for Updates
-  Automatically turns it off. Report a Problem sends nothing: it opens a page in
+  this project's update feed on GitHub whether a newer version exists, and
+  Anything ▸ Check for Updates Automatically turns that off. Nothing about your
+  files is sent.
+- **Updates are installed by Sparkle, outside the sandbox.** Replacing the app
+  cannot be done from inside its sandbox, so the updater's installer runs
+  outside it. This is the one outside component in the app, chosen because an
+  installer is the worst thing to write afresh. An update is installed only if
+  the downloaded disk image is signed with this project's update key (EdDSA);
+  an image whose signature does not match is refused, which is tested before
+  each release by serving one. Whoever holds that key and the project's
+  Developer ID can ship code to every copy: both are kept on the maintainer's
+  Mac and are not in this repository. Report a Problem sends nothing: it opens a page in
   your browser, filled in with the app's version, your macOS version and the
   kind of file that was open, never its name or path. A bug in the app's own code,
   as opposed to the parsers, is not contained by the helpers' sandbox.

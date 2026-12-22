@@ -1,113 +1,12 @@
 import AppKit
 
-/// The two things the app says to the outside world, both to GitHub and both by request or by a
-/// setting that says so: asking whether a newer version exists, and opening a page on which the
-/// user can report a problem.
-///
-/// Asking about a new version is the only connection the app itself ever makes. It sends
-/// nothing but the request: no identifier, no list of files, no cookie. What comes back is
-/// treated as untrusted text: a version number is read out of it and compared, the notes are
-/// stripped to plain text, and the page that is then opened is one this code names, not one
-/// the answer supplies.
+/// Reporting a problem. Updates themselves are Sparkle's business: see `AppDelegate.updater`.
 enum Updates {
     static let repository = "vignesh07/anything"
     static var releasesPage: URL { URL(string: "https://github.com/\(repository)/releases/latest")! }
-    private static var latest: URL { URL(string: "https://api.github.com/repos/\(repository)/releases/latest")! }
-
     static var current: String { Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0" }
 
-    /// On unless turned off: a first version with no way to hear of a fix would stay as it is on every Mac that has it.
-    static var checksAutomatically: Bool {
-        get { UserDefaults.standard.object(forKey: "CheckForUpdates") as? Bool ?? true }
-        set { UserDefaults.standard.set(newValue, forKey: "CheckForUpdates") }
-    }
-
-    /// The numbers of a version, "v0.10.2" as [0, 10, 2]. Nil for anything that is not numbers and dots.
-    static func numbers(_ version: String) -> [Int]? {
-        var text = Substring(version.trimmingCharacters(in: .whitespaces))
-        if text.hasPrefix("v") || text.hasPrefix("V") { text = text.dropFirst() }
-        let parts = text.split(separator: ".", omittingEmptySubsequences: false)
-        guard !parts.isEmpty, parts.count <= 4 else { return nil }
-        var found: [Int] = []
-        for part in parts {
-            guard !part.isEmpty, part.count <= 6, part.allSatisfy({ $0.isASCII && $0.isNumber }), let n = Int(part) else { return nil }
-            found.append(n)
-        }
-        return found
-    }
-
-    static func isNewer(_ candidate: String, than current: String) -> Bool {
-        guard let a = numbers(candidate), let b = numbers(current) else { return false }
-        for i in 0..<max(a.count, b.count) {
-            let x = i < a.count ? a[i] : 0, y = i < b.count ? b[i] : 0
-            if x != y { return x > y }
-        }
-        return false
-    }
-
-    /// The version and notes of a release, out of GitHub's answer. Nil if the answer is not one,
-    /// is a draft or a pre-release, or names a version that is not numbers.
-    static func release(from data: Data) -> (version: String, notes: String)? {
-        guard data.count < 1 << 20, let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let tag = json["tag_name"] as? String, let parts = numbers(tag),
-              json["draft"] as? Bool != true, json["prerelease"] as? Bool != true else { return nil }
-        let notes = (json["body"] as? String ?? "").split(whereSeparator: \.isNewline).prefix(12)
-            .compactMap { PhotoFacts.clean(String($0), limit: 160) }.joined(separator: "\n")
-        return (parts.map(String.init).joined(separator: "."), notes)
-    }
-
-    /// Test seam: stands in for the network.
-    static var testFetch: ((URL, @escaping (Data?) -> Void) -> Void)?
-    static var testShown: [String] = []
     static var testOpened: [URL] = []
-
-    private static func fetch(_ done: @escaping (Data?) -> Void) {
-        if let testFetch { return testFetch(latest, done) }
-        var request = URLRequest(url: latest, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 15)
-        request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
-        request.setValue("Anything/\(current)", forHTTPHeaderField: "User-Agent")
-        let session = URLSession(configuration: .ephemeral)
-        session.dataTask(with: request) { data, response, _ in
-            done((response as? HTTPURLResponse)?.statusCode == 200 ? data : nil)
-            session.finishTasksAndInvalidate()
-        }.resume()
-    }
-
-    /// Asks now. When the user asked, every outcome is said; otherwise only a newer version is.
-    static func check(userAsked: Bool) {
-        UserDefaults.standard.set(Date().timeIntervalSince1970, forKey: "LastUpdateCheck")
-        fetch { data in
-            DispatchQueue.main.async {
-                guard let data, let found = release(from: data) else {
-                    if userAsked { say("Could not check for a new version", "GitHub did not answer, or there is no release yet. You can look yourself on the releases page.", offer: true) }
-                    return
-                }
-                if isNewer(found.version, than: current) {
-                    say("Anything \(found.version) is available", "You have \(current)." + (found.notes.isEmpty ? "" : "\n\n\(found.notes)"), offer: true)
-                } else if userAsked {
-                    say("You have the latest version", "Anything \(current) is the newest there is.", offer: false)
-                }
-            }
-        }
-    }
-
-    /// At launch: at most once a day, and not at all if the setting is off.
-    static func checkIfDue() {
-        guard checksAutomatically else { return }
-        let last = UserDefaults.standard.double(forKey: "LastUpdateCheck")
-        if Date().timeIntervalSince1970 - last > 86_400 { check(userAsked: false) }
-    }
-
-    private static func say(_ title: String, _ detail: String, offer: Bool) {
-        testShown.append(title)
-        if testFetch != nil { return }
-        let alert = NSAlert()
-        alert.messageText = title
-        alert.informativeText = detail
-        if offer { alert.addButton(withTitle: "Open the Releases Page") }
-        alert.addButton(withTitle: offer ? "Later" : "OK")
-        if alert.runModal() == .alertFirstButtonReturn, offer { open(releasesPage) }
-    }
 
     private static func open(_ url: URL) {
         testOpened.append(url)

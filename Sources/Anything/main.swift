@@ -1,5 +1,6 @@
 import AppKit
 import Shared
+import Sparkle
 
 final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, NSMenuDelegate {
 
@@ -118,8 +119,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         panel.begin { chosen($0 == .OK ? panel.url : nil) }
     }
 
-    @objc func checkForUpdates(_ sender: Any?) { Updates.check(userAsked: true) }
-    @objc func toggleUpdateChecks(_ sender: Any?) { Updates.checksAutomatically.toggle() }
+    /// Sparkle: asks the project's feed whether a newer version exists, and if the user agrees
+    /// downloads it, checks that it is signed by the same hands as this one, and installs it.
+    /// Not started when the app is run to test itself.
+    private var updater: SPUStandardUpdaterController?
+
+    @objc func checkForUpdates(_ sender: Any?) { updater?.checkForUpdates(sender) }
+    @objc func toggleUpdateChecks(_ sender: Any?) {
+        guard let updater = updater?.updater else { return }
+        updater.automaticallyChecksForUpdates.toggle()
+    }
 
     /// Opens a new issue in the browser, saying what kind of file was open and never which file.
     @objc func reportProblem(_ sender: Any?) {
@@ -147,7 +156,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         if item.action == #selector(togglePhotoGrid(_:)) { item.state = FolderModel.opensPhotoFoldersAsGrid ? .on : .off }
         if item.action == #selector(toggleStacking(_:)) { item.state = FolderModel.stacksRawWithJpeg ? .on : .off }
         if item.action == #selector(toggleHidden(_:)) { item.state = DirectoryScanner.showsHidden ? .on : .off }
-        if item.action == #selector(toggleUpdateChecks(_:)) { item.state = Updates.checksAutomatically ? .on : .off }
+        if item.action == #selector(toggleUpdateChecks(_:)) {
+            item.state = updater?.updater.automaticallyChecksForUpdates == true ? .on : .off
+            return updater != nil
+        }
+        if item.action == #selector(checkForUpdates(_:)) { return updater?.updater.canCheckForUpdates ?? false }
         if item.action == #selector(chooseSort(_:)) {
             let sort = FolderModel.sort
             let mine = item.representedObject as? String == sort.by.rawValue
@@ -172,8 +185,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         if DocumentWindowController.all.isEmpty { showBrowser() }
         NSApp.activate(ignoringOtherApps: true)
         Soak.start()
-        // A moment after launch, so that asking about a new version never stands between a double-click and a file.
-        DispatchQueue.main.asyncAfter(deadline: .now() + 4) { Updates.checkIfDue() }
+        // Started after the first window is up, so that it never stands between a double-click and a file.
+        updater = SPUStandardUpdaterController(startingUpdater: true, updaterDelegate: nil, userDriverDelegate: nil)
         // `-Go <letters>` on the command line opens the go-to-file field with them typed, to be looked at.
         if let typed = UserDefaults.standard.volatileDomain(forName: UserDefaults.argumentDomain)["Go"] as? String {
             DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {

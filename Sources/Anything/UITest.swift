@@ -1929,45 +1929,8 @@ enum UITest {
                 shut(lone)
             }
 
-            // --- Updates and reports: the only words the app has for the outside world
+            // --- Reports: what the app would say of a problem, and what it would not
             do {
-                check("update: versions are compared as numbers, a part at a time",
-                      Updates.isNewer("0.2", than: "0.1.0") && Updates.isNewer("v0.10.0", than: "0.9.9") && Updates.isNewer("1.0", than: "0.99.99")
-                          && !Updates.isNewer("0.1.0", than: "0.1.0") && !Updates.isNewer("0.1", than: "0.1.0") && !Updates.isNewer("0.0.9", than: "0.1.0"))
-                check("update: anything that is not numbers and dots is not a version, and is never newer",
-                      Updates.numbers("1.2.x") == nil && Updates.numbers("") == nil && Updates.numbers("1..2") == nil && Updates.numbers("9999999.1") == nil
-                          && Updates.numbers("1.2.3.4.5") == nil && !Updates.isNewer("latest", than: "0.1.0") && !Updates.isNewer("99; rm -rf", than: "0.1.0"))
-                func answer(_ json: [String: Any]) -> Data { (try? JSONSerialization.data(withJSONObject: json)) ?? Data() }
-                let parsed = Updates.release(from: answer(["tag_name": "v0.3.1", "body": "Fixed a thing\u{202E}\n\nSecond line", "html_url": "https://evil.example/steal"]))
-                check("update: a release gives its version and its notes as plain text", parsed?.version == "0.3.1" && parsed?.notes == "Fixed a thing\nSecond line", "\(String(describing: parsed))")
-                check("update: a draft, a pre-release, a bad tag or an answer that is not a release gives nothing",
-                      Updates.release(from: answer(["tag_name": "v9.0", "draft": true])) == nil && Updates.release(from: answer(["tag_name": "v9.0", "prerelease": true])) == nil
-                          && Updates.release(from: answer(["tag_name": "nightly"])) == nil && Updates.release(from: Data("<html>".utf8)) == nil && Updates.release(from: Data()) == nil)
-                var asked: [URL] = []
-                var reply: Data? = answer(["tag_name": "v99.0", "body": "New"])
-                main {
-                    Updates.testShown = []
-                    Updates.testOpened = []
-                    Updates.testFetch = { url, done in asked.append(url); done(reply) }
-                    Updates.check(userAsked: false)
-                }
-                check("update: a newer release is announced, asked of GitHub's page for this project and nowhere else",
-                      wait { Updates.testShown == ["Anything 99.0 is available"] } && main { asked.map(\.absoluteString) } == ["https://api.github.com/repos/vignesh07/anything/releases/latest"],
-                      "shown \(main { Updates.testShown }) asked \(main { asked })")
-                reply = answer(["tag_name": "v0.0.1"])
-                main { Updates.testShown = []; Updates.check(userAsked: false) }
-                usleep(300_000)
-                check("update: with nothing newer, nothing is said unless the user asked", main { Updates.testShown.isEmpty })
-                main { Updates.check(userAsked: true) }
-                check("update: asked, it says the version in hand is the latest", wait { Updates.testShown == ["You have the latest version"] }, "\(main { Updates.testShown })")
-                reply = nil
-                main { Updates.testShown = []; Updates.check(userAsked: false) }
-                usleep(300_000)
-                check("update: no answer is not worth a word either, unless asked", main { Updates.testShown.isEmpty })
-                main { Updates.check(userAsked: true) }
-                check("update: asked, it says it could not check", wait { Updates.testShown == ["Could not check for a new version"] })
-                main { Updates.testFetch = nil }
-
                 // A report says what kind of thing was open, and never which.
                 let secret = open(file("ui-private-diary.txt", "nobody's business\n"))
                 if content(secret, TextRowsView.self) != nil {

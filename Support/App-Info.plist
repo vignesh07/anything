@@ -8,10 +8,19 @@
     <key>CFBundleExecutable</key><string>Anything</string>
     <key>CFBundlePackageType</key><string>APPL</string>
     <key>CFBundleIconFile</key><string>AppIcon</string>
-    <key>CFBundleShortVersionString</key><string>0.1.0</string>
-    <key>CFBundleVersion</key><string>1</string>
+    <key>CFBundleShortVersionString</key><string>0.1.1</string>
+    <key>CFBundleVersion</key><string>2</string>
     <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
     <key>LSMinimumSystemVersion</key><string>13.0</string>
+    <!-- Updates, by Sparkle. The feed says what the newest version is and where its disk image
+         is; an update is installed only if it is signed with the key below and by the same
+         Developer ID as this app. The installer runs outside the sandbox, as it must. -->
+    <key>SUFeedURL</key><string>https://raw.githubusercontent.com/vignesh07/anything/main/appcast.xml</string>
+    <key>SUPublicEDKey</key><string>tELKiNzm2namgsNsxSqtn2mkeoL2B74ACKRSbp8V7UQ=</string>
+    <key>SUEnableInstallerLauncherService</key><true/>
+    <key>SUEnableAutomaticChecks</key><true/>
+    <key>SUScheduledCheckInterval</key><integer>86400</integer>
+    <key>SUVerifyUpdateBeforeExtraction</key><true/>
     <key>NSHighResolutionCapable</key><true/>
     <key>NSPrincipalClass</key><string>NSApplication</string>
     <key>LSApplicationCategoryType</key><string>public.app-category.utilities</string>

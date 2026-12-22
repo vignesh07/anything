@@ -10,5 +10,11 @@
     <true/>
     <key>com.apple.security.network.client</key>
     <true/>
+    <!-- Lets the app talk to Sparkle's installer, which runs outside the sandbox to replace the app. -->
+    <key>com.apple.security.temporary-exception.mach-lookup.global-name</key>
+    <array>
+        <string>app.anything.Anything-spks</string>
+        <string>app.anything.Anything-spki</string>
+    </array>
 </dict>
 </plist>

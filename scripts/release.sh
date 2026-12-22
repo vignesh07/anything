@@ -5,10 +5,12 @@
 # Without SIGN_IDENTITY the build is signed ad hoc, which is enough to check that everything
 # else works but will not open on another Mac.
 #
-# Notarization is the last step and is not done here. Once this has run with a Developer ID:
-#   xcrun notarytool store-credentials anything-notary     (once; asks for an Apple ID and an app-specific password)
-#   xcrun notarytool submit build/Anything.dmg --keychain-profile anything-notary --wait
-#   xcrun stapler staple build/Anything.dmg
+# What follows this, by hand, in this order (a notarytool profile is needed once: `xcrun notarytool store-credentials`):
+#   xcrun notarytool submit build/Anything-x.y.z.dmg --keychain-profile <profile> --wait
+#   xcrun stapler staple build/Anything-x.y.z.dmg
+#   gh release create vx.y.z build/Anything-x.y.z.dmg ...          the image must be downloadable first
+#   scripts/appcast.sh build/Anything-x.y.z.dmg                     signs the stapled image for Sparkle
+#   git commit appcast.xml && git push                              which is what tells installed copies
 set -euo pipefail
 cd "$(dirname "$0")/.."
 UNIVERSAL=1 ./scripts/build-app.sh
