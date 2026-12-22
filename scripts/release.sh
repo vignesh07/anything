@@ -29,5 +29,7 @@ trap 'rm -rf "$STAGE"' EXIT
 cp -R "$APP" "$STAGE/"
 ln -s /Applications "$STAGE/Applications"
 hdiutil create -quiet -volname "Anything $VERSION" -srcfolder "$STAGE" -format UDZO "$DMG"
+# The image is signed too, so that what is notarized and stapled is the thing people download.
+[ -n "${SIGN_IDENTITY:-}" ] && codesign --sign "$SIGN_IDENTITY" --timestamp "$DMG"
 echo "--- made $DMG ($(du -h "$DMG" | cut -f1))"
 [ -n "${SIGN_IDENTITY:-}" ] || echo "signed ad hoc: set SIGN_IDENTITY to sign it for other Macs"
