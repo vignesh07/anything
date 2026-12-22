@@ -1,11 +1,103 @@
 # Anything
 
-A Mac file viewer that opens anything, instantly, without trusting it.
+A Mac file viewer that opens anything, fast, without trusting it.
 
-Every file is parsed in a separate process that has **no network access and no
-access to your disk**. The app you see only ever draws what that process sends
-back: plain strings, raw bytes, raw pixels. A malicious file can at worst crash
-the renderer, and the app tells you so and carries on.
+![A folder of camera RAW photos shown as a grid](docs/screenshots/photo-grid.jpg)
+
+Point it at a photo, a 4 GB log, a spreadsheet, a PDF, a ZIP, a font, or a file
+you have never seen before. It opens, quickly, and the file never gets near the
+rest of your Mac: every file is parsed in a separate process that has **no
+network access and no access to your disk**. The app you see only draws what
+that process sends back. A malicious file can at worst crash its helper, and the
+app tells you so and carries on.
+
+**Status: 0.1, an early preview.** It works well for the people who built it and
+has not yet been used by many others. Expect rough edges, and please
+[report them](#reporting-problems).
+
+## Why use it
+
+- **One app for everything.** Photos and camera RAW, PDF, text and code, logs of
+  any size, CSV and Excel, Word and PowerPoint, JSON, Markdown, audio and video,
+  archives, fonts, and hex for whatever is left. No "this file type is not
+  supported".
+- **Fast where it matters.** Once a 4 GB log is in memory, every line of it is
+  indexed in 33 ms and a search of the whole file takes 45 to 125 ms. A folder
+  of 50,000 photos is listed in 35 ms. Stepping to the next photo takes 1.6 ms.
+  From a double-click to a picture on screen is about 0.3 s. These are from one
+  Mac (an M5); [how they were measured, and where it loses](#speed).
+- **Safe by construction.** The parsers run in sandboxed helpers that cannot
+  read your files or reach the network. HTML is shown with scripts off and
+  every load blocked. [What that does and does not promise](SECURITY.md).
+- **Light.** About 55 MB with a gigabyte of log open. No Electron, no
+  dependencies: Swift, AppKit and a little C.
+- **A real file browser.** Tree, list and thumbnail grid; filter, sort, go to
+  any file by a few letters, search inside files, and go anywhere on your Mac
+  from the Go menu.
+
+## Install
+
+1. Download `Anything-0.1.0.dmg` from the
+   [latest release](https://github.com/vignesh07/anything/releases/latest).
+2. Open it and drag Anything to Applications.
+3. Open it. It is signed and notarized, so macOS will not complain.
+
+Needs macOS 13 or later, on Apple silicon or Intel. It has been tested on
+macOS 26 on Apple silicon; older systems and Intel Macs should work and have
+not been tried on real machines.
+
+To open files with it from Finder: right-click a file ▸ Open With ▸ Anything.
+To make it the default for a type: Get Info ▸ Open with ▸ Change All.
+
+## Using it
+
+**Open something.** Drop a file or folder on the window, use File ▸ Open, or
+use Open With in Finder. Files open in tabs.
+
+**Browse your Mac.** Click a place in the sidebar, or use the Go menu (Home,
+Desktop, Documents, Downloads). The first time, macOS asks you to allow that
+folder: click Allow. Anything is sandboxed and can only look where you let it,
+and it asks once per folder.
+
+![A photo with its camera details beside it](docs/screenshots/photo-info.jpg)
+
+| To | Do this |
+| --- | --- |
+| Step through the photos in a folder | ← → or Space |
+| See camera, lens and exposure | ⌘I |
+| Zoom | pinch, or ⌘+ and ⌘−; ⌘0 or a double-click for 100% |
+| Switch a folder between list and grid | ⌘1 and ⌘2 |
+| Switch a file between its preview, its text and its bytes | ⌘1, ⌘2, ⌘3 |
+| Find in the file | ⌘F, then ⌘G for the next |
+| Go to any file under the folder by name | ⌘P |
+| Search inside every file under the folder | ⇧⌘F |
+| Go up a folder, back, forward | ⌘↑, ⌘[, ⌘] |
+| Show hidden files | ⇧⌘. |
+| Reveal in Finder, copy the path | ⇧⌘R, ⌥⌘C, or right-click |
+| Sort, stack RAW + JPEG pairs, light or dark | View menu |
+| Check that the sandbox is real | Anything ▸ Verify Sandbox… |
+
+![Code with syntax highlighting](docs/screenshots/code.jpg)
+
+![A CSV file as a table](docs/screenshots/table.jpg)
+
+![A JSON file as a tree](docs/screenshots/json.png)
+
+![Going to a file by a few letters of its name](docs/screenshots/go-to-file.png)
+
+The photos in these screenshots are public sample files from
+[raw.pixls.us](https://raw.pixls.us).
+
+## Reporting problems
+
+Anything ▸ Report a Problem… opens a form, then a new issue on GitHub with the
+app version, your macOS version and the kind of file filled in. It never
+includes a file's name or path. Or open an issue here directly. For anything
+that looks like a hole in the sandbox, see [SECURITY.md](SECURITY.md).
+
+The app checks GitHub once a day for a newer release and tells you if there is
+one; Anything ▸ Check for Updates Automatically turns that off. It is the only
+network request the app makes.
 
 ## What it does today
 
@@ -306,7 +398,8 @@ build/Anything.app/Contents/MacOS/Anything --uitest     # drives the real views 
 
 Video formats macOS cannot decode (MKV, WebM, AVI), page-accurate Office layout, charts and formulas in
 spreadsheets, old binary Office formats (.doc, .xls, .ppt), compressed tar
-listings, regex search, auto-update.
+listings, regex search, video thumbnails. A new version is announced, not
+installed for you.
 
 ## License
 
