@@ -6,10 +6,12 @@ A Mac file viewer that opens anything, fast, without trusting it.
 
 Point it at a photo, a 4 GB log, a spreadsheet, a PDF, a ZIP, a font, or a file
 you have never seen before. It opens, quickly, and the file never gets near the
-rest of your Mac: every file is parsed in a separate process that has **no
-network access and no access to your disk**. The app you see only draws what
-that process sends back. A malicious file can at worst crash its helper, and the
-app tells you so and carries on.
+rest of your Mac. The app opens the one file you chose and hands it, already
+open, to a separate helper process. That helper **can read that one file and
+nothing else: no other file on your disk, and no network**. All the parsing
+happens there, and the app you see only draws what the helper sends back. A
+malicious file can at worst crash its helper, and the app tells you so and
+carries on.
 
 **Status: 0.1, an early preview.** It works well for the people who built it and
 has not yet been used by many others. Expect rough edges, and please
@@ -26,8 +28,9 @@ has not yet been used by many others. Expect rough edges, and please
   of 50,000 photos is listed in 35 ms. Stepping to the next photo takes 1.6 ms.
   From a double-click to a picture on screen is about 0.3 s. These are from one
   Mac (an M5); [how they were measured, and where it loses](#speed).
-- **Safe by construction.** The parsers run in sandboxed helpers that cannot
-  read your files or reach the network. HTML is shown with scripts off and
+- **Safe by construction.** The parsers run in sandboxed helpers that are
+  handed one open file each and can reach nothing else: not your other files,
+  not the network. HTML is shown with scripts off and
   every load blocked. [What that does and does not promise](SECURITY.md).
 - **Light.** About 55 MB with a gigabyte of log open. No Electron: Swift,
   AppKit and a little C, with one outside component, the Sparkle updater.

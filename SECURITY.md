@@ -5,9 +5,10 @@ promise covers, what it does not, and how to report a hole in it.
 
 ## The promise
 
-**The file you open is parsed only inside a process that cannot reach your disk
-or the network.** The app you see opens the file read-only and hands the open
-descriptor to a helper. Each helper runs in the macOS App Sandbox with a single
+**The file you open is parsed only inside a process that can read that one
+file and nothing else: no other file on your disk, and no network.** The app
+you see opens the file read-only and hands the open descriptor to a helper,
+which is how a process with no file access comes to read a file at all. Each helper runs in the macOS App Sandbox with a single
 entitlement, the sandbox itself: no network, no file access, nothing but the one
 descriptor it was given. Only inert data comes back: strings, bytes, pixels and
 GPU surfaces. The app checks every reply before using it (sizes, formats, counts,

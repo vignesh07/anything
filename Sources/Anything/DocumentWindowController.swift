@@ -628,7 +628,7 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTo
         browse.controlSize = .large
         install(MessageView(
             symbol: "square.and.arrow.down.on.square", title: "Drop anything here",
-            detail: "Any file, any size. It is read in a sandbox that has no network and no access to your disk.\nOpen one file, or browse your folders from here.",
+            detail: "Any file, any size. It is read in a sandbox that is handed that one file and can reach nothing else: no other file, no network.\nOpen one file, or browse your folders from here.",
             buttons: [button, browse]))
         window?.subtitle = ""
         statusLabel.stringValue = ""

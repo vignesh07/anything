@@ -15,8 +15,8 @@ The first version meant for other people.
 - **Opens** images (including camera RAW from ten makers), PDF, Markdown, HTML and
   SVG (opt-in), CSV, Excel, Word, PowerPoint, JSON, property lists, fonts, audio
   and video, ZIP and tar, text and code with highlighting, and anything else as hex.
-- **Every file is parsed in a sandboxed helper** with no network and no disk
-  access. See SECURITY.md for what that does and does not cover.
+- **Every file is parsed in a sandboxed helper** that is handed that one file
+  and can reach no other file and no network. See SECURITY.md for what that does and does not cover.
 - **Browses folders:** a tree and a list, or a grid of thumbnails for photo
   folders; filter, sort, hidden files, ⌘P to any file by name, ⇧⌘F to search
   inside files, a path bar, ⌘↑ and the Go menu to anywhere on the Mac.
